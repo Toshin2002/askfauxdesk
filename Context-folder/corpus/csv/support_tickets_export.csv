@@ -1,0 +1,51 @@
+ticket_id,created_date,account_id,plan,category,subject,error_code,priority,status,assigned_team,csat_score
+TCK-10500,2026-11-17,acct-3286,Starter,api,Getting 429 errors from the API (E-4290),E-4290,P2,closed,Engineering,3
+TCK-10501,2026-11-07,acct-1488,Starter,api,Getting 429 errors from the API (E-4290),E-4290,P1,open,Engineering,
+TCK-10502,2026-10-15,acct-1434,Growth,api,Getting 429 errors from the API (E-4290),E-4290,P3,pending,Engineering,
+TCK-10503,2026-11-15,acct-4611,Growth,replyassist,ReplyAssist drafts quota reached,,P3,pending,Support,
+TCK-10504,2026-11-21,acct-6574,Growth,chat,Chat widget not showing on website,,P2,solved,Support,5
+TCK-10505,2026-10-14,acct-7224,Growth,email,Support mailbox paused with E-3150,E-3150,P1,closed,Support,
+TCK-10506,2026-11-24,acct-1711,Growth,api,Getting 429 errors from the API (E-4290),E-4290,P3,closed,Engineering,4
+TCK-10507,2026-11-29,acct-5803,Growth,chat,Chat widget not showing on website,,P1,open,Support,
+TCK-10508,2026-11-06,acct-1750,Growth,email,Customers not receiving replies (SPF/DKIM),,P4,solved,Support,
+TCK-10509,2026-10-06,acct-5554,Growth,attachment,Customer can't upload 40 MB log file (E-2207),E-2207,P1,solved,Support,5
+TCK-10510,2026-10-11,acct-5374,Growth,chat,Chat widget not showing on website,,P2,closed,Support,3
+TCK-10511,2026-11-04,acct-7216,Growth,api,Getting 429 errors from the API (E-4290),E-4290,P2,solved,Engineering,5
+TCK-10512,2026-11-13,acct-1525,Growth,email,Support mailbox paused with E-3150,E-3150,P1,closed,Support,3
+TCK-10513,2026-10-18,acct-6155,Enterprise,billing,Request refund for annual plan,,P2,solved,Billing,5
+TCK-10514,2026-10-26,acct-5339,Enterprise,attachment,Customer can't upload 40 MB log file (E-2207),E-2207,P2,open,Support,
+TCK-10515,2026-11-17,acct-5304,Enterprise,sso,Agents can't log in via Okta - E-1003,E-1003,P3,pending,Engineering,
+TCK-10516,2026-11-27,acct-6930,Enterprise,email,Customers not receiving replies (SPF/DKIM),,P3,pending,Support,
+TCK-10517,2026-11-02,acct-1771,Growth,attachment,Customer can't upload 40 MB log file (E-2207),E-2207,P1,open,Support,
+TCK-10518,2026-11-10,acct-2040,Growth,api,Getting 429 errors from the API (E-4290),E-4290,P4,solved,Engineering,5
+TCK-10519,2026-11-08,acct-5119,Enterprise,billing,Invoice shows wrong agent count,,P3,open,Billing,
+TCK-10520,2026-11-13,acct-5371,Growth,replyassist,ReplyAssist drafts quota reached,,P4,solved,Support,5
+TCK-10521,2026-10-19,acct-8433,Starter,billing,Request refund for annual plan,,P2,open,Billing,
+TCK-10522,2026-11-02,acct-5889,Growth,webhook,Webhook deliveries failing with E-4012,E-4012,P3,solved,Engineering,
+TCK-10523,2026-10-10,acct-9689,Growth,replyassist,ReplyAssist drafts quota reached,,P2,closed,Support,5
+TCK-10524,2026-11-01,acct-6038,Growth,webhook,Webhook deliveries failing with E-4012,E-4012,P1,solved,Engineering,4
+TCK-10525,2026-10-16,acct-2403,Starter,attachment,Customer can't upload 40 MB log file (E-2207),E-2207,P1,pending,Support,
+TCK-10526,2026-11-18,acct-3103,Growth,chat,Chat widget not showing on website,,P2,pending,Support,
+TCK-10527,2026-10-17,acct-7932,Growth,chat,Chat widget not showing on website,,P3,pending,Support,
+TCK-10528,2026-11-15,acct-8177,Growth,attachment,Customer can't upload 40 MB log file (E-2207),E-2207,P3,closed,Support,4
+TCK-10529,2026-10-08,acct-6539,Enterprise,replyassist,ReplyAssist drafts quota reached,,P2,solved,Support,
+TCK-10530,2026-11-07,acct-1964,Growth,webhook,Webhook deliveries failing with E-4012,E-4012,P1,solved,Engineering,
+TCK-10531,2026-11-27,acct-9423,Starter,attachment,Customer can't upload 40 MB log file (E-2207),E-2207,P2,solved,Support,
+TCK-10532,2026-11-12,acct-9834,Growth,attachment,Customer can't upload 40 MB log file (E-2207),E-2207,P2,open,Support,
+TCK-10533,2026-10-16,acct-4119,Enterprise,sso,Agents can't log in via Okta - E-1003,E-1003,P3,open,Engineering,
+TCK-10534,2026-11-12,acct-7939,Starter,api,Getting 429 errors from the API (E-4290),E-4290,P2,open,Engineering,
+TCK-10535,2026-11-25,acct-1993,Enterprise,billing,Invoice shows wrong agent count,,P4,solved,Billing,
+TCK-10536,2026-11-21,acct-4116,Growth,billing,Invoice shows wrong agent count,,P2,solved,Billing,3
+TCK-10537,2026-10-09,acct-5563,Enterprise,replyassist,ReplyAssist drafts quota reached,,P2,open,Support,
+TCK-10538,2026-11-25,acct-2604,Growth,chat,Chat widget not showing on website,,P3,solved,Support,5
+TCK-10539,2026-10-06,acct-8956,Starter,webhook,Webhook deliveries failing with E-4012,E-4012,P2,solved,Engineering,5
+TCK-10540,2026-11-25,acct-3697,Growth,chat,Chat widget not showing on website,,P1,open,Support,
+TCK-10541,2026-10-25,acct-7930,Starter,billing,Invoice shows wrong agent count,,P3,closed,Billing,4
+TCK-10542,2026-10-10,acct-1958,Enterprise,replyassist,ReplyAssist drafts quota reached,,P2,solved,Support,3
+TCK-10543,2026-11-17,acct-8811,Starter,email,Customers not receiving replies (SPF/DKIM),,P1,closed,Support,
+TCK-10544,2026-10-04,acct-4044,Growth,replyassist,ReplyAssist drafts quota reached,,P1,pending,Support,
+TCK-10545,2026-11-13,acct-5033,Starter,api,Getting 429 errors from the API (E-4290),E-4290,P3,solved,Engineering,
+TCK-10546,2026-11-09,acct-9565,Starter,email,Customers not receiving replies (SPF/DKIM),,P3,solved,Support,5
+TCK-10547,2026-10-14,acct-7484,Growth,billing,Request refund for annual plan,,P2,closed,Billing,4
+TCK-10548,2026-10-30,acct-8508,Enterprise,sso,Agents can't log in via Okta - E-1003,E-1003,P1,closed,Engineering,
+TCK-10549,2026-10-05,acct-9288,Starter,email,Customers not receiving replies (SPF/DKIM),,P2,pending,Support,

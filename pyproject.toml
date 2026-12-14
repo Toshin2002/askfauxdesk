@@ -1,0 +1,38 @@
+[project]
+name = "askfauxdesk"
+version = "0.1.0"
+description = "Production-style RAG assistant over the Fauxdesk synthetic corpus"
+authors = [
+    { name = "Toshin2002", email = "toshintuli@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "pdfplumber>=0.11.11",
+    "psycopg[binary]>=3.3.10",
+    "python-docx>=1.2.0",
+    "pyyaml>=6.0.4",
+]
+
+[project.scripts]
+askfauxdesk = "askfauxdesk.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

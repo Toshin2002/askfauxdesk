@@ -1,0 +1,582 @@
+[
+  {
+    "id": "Q01",
+    "question": "What is the base URL of the Fauxdesk API?",
+    "expected_answer": "https://api.fauxdesk.example/v2",
+    "source_doc_ids": [
+      "D02"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "https://api.fauxdesk.example/v2"
+    ]
+  },
+  {
+    "id": "Q02",
+    "question": "How long is the free trial and which plan does it include?",
+    "expected_answer": "14 days of the Growth plan, no credit card required.",
+    "source_doc_ids": [
+      "D06",
+      "D07",
+      "D03"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "14-day free trial"
+    ]
+  },
+  {
+    "id": "Q03",
+    "question": "What does error E-3150 mean and how do I fix it?",
+    "expected_answer": "Email forwarding loop detected (same message received more than 10 times in 5 minutes, usually a Fauxdesk notification forwarded back into the support mailbox). Remove the forwarding rule, then click Resume processing in Admin → Channels → Email.",
+    "source_doc_ids": [
+      "D05"
+    ],
+    "question_type": "exact_code",
+    "asking_role": "public",
+    "evidence": [
+      "E-3150",
+      "Resume processing"
+    ]
+  },
+  {
+    "id": "Q04",
+    "question": "How much clock skew is allowed for SSO logins?",
+    "expected_answer": "5 minutes.",
+    "source_doc_ids": [
+      "D05",
+      "D04"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "5 minutes"
+    ]
+  },
+  {
+    "id": "Q05",
+    "question": "What is the maximum page size for API list endpoints?",
+    "expected_answer": "100 items (default 25), using cursor-based pagination.",
+    "source_doc_ids": [
+      "D02"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "maximum 100"
+    ]
+  },
+  {
+    "id": "Q06",
+    "question": "Which header carries the webhook signature and how is it computed?",
+    "expected_answer": "X-Fauxdesk-Signature: hex-encoded HMAC-SHA256 of the raw request body, signed with the webhook secret.",
+    "source_doc_ids": [
+      "D02"
+    ],
+    "question_type": "exact_code",
+    "asking_role": "public",
+    "evidence": [
+      "X-Fauxdesk-Signature",
+      "HMAC-SHA256"
+    ]
+  },
+  {
+    "id": "Q07",
+    "question": "How many times does Fauxdesk retry a failed webhook delivery?",
+    "expected_answer": "5 retries with exponential backoff over about 2 hours.",
+    "source_doc_ids": [
+      "D02"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "retried 5 times"
+    ]
+  },
+  {
+    "id": "Q08",
+    "question": "Where is Fauxdesk headquartered and when was it founded?",
+    "expected_answer": "Pune, India; founded in 2019 (second office in Dublin).",
+    "source_doc_ids": [
+      "D01"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "Pune",
+      "2019"
+    ]
+  },
+  {
+    "id": "Q09",
+    "question": "Do nonprofits get a discount?",
+    "expected_answer": "Yes, 20% off any annual plan.",
+    "source_doc_ids": [
+      "D06",
+      "D07"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "20%"
+    ]
+  },
+  {
+    "id": "Q10",
+    "question": "How often is customer data backed up and how long are backups kept?",
+    "expected_answer": "Every 6 hours; retained for 35 days.",
+    "source_doc_ids": [
+      "D10"
+    ],
+    "question_type": "table",
+    "asking_role": "public",
+    "evidence": [
+      "Every 6 hours",
+      "35 days"
+    ]
+  },
+  {
+    "id": "Q11",
+    "question": "What is Fauxdesk's recovery time objective?",
+    "expected_answer": "4 hours (RPO is 6 hours).",
+    "source_doc_ids": [
+      "D10"
+    ],
+    "question_type": "table",
+    "asking_role": "public",
+    "evidence": [
+      "Recovery time objective (RTO)"
+    ]
+  },
+  {
+    "id": "Q12",
+    "question": "When will API v1 be switched off?",
+    "expected_answer": "31 January 2027 (deprecated in v3.2 on 8 September 2026).",
+    "source_doc_ids": [
+      "D02",
+      "D04"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "31 January 2027"
+    ]
+  },
+  {
+    "id": "Q13",
+    "question": "What is the monthly-billing price of the Growth plan?",
+    "expected_answer": "$35 per agent per month ($29 with annual billing).",
+    "source_doc_ids": [
+      "D07"
+    ],
+    "question_type": "table",
+    "asking_role": "public",
+    "evidence": [
+      "$35"
+    ]
+  },
+  {
+    "id": "Q14",
+    "question": "What is the API rate limit on the Enterprise plan?",
+    "expected_answer": "1,200 requests per minute.",
+    "source_doc_ids": [
+      "D02",
+      "D07",
+      "D05"
+    ],
+    "question_type": "table",
+    "asking_role": "public",
+    "evidence": [
+      "1,200"
+    ]
+  },
+  {
+    "id": "Q15",
+    "question": "What is the P1 first-response time on the Growth plan?",
+    "expected_answer": "4 hours.",
+    "source_doc_ids": [
+      "D15"
+    ],
+    "question_type": "table",
+    "asking_role": "public",
+    "evidence": [
+      "4 hours"
+    ]
+  },
+  {
+    "id": "Q16",
+    "question": "What service credit do Enterprise customers get if uptime is missed?",
+    "expected_answer": "25% of the monthly fee.",
+    "source_doc_ids": [
+      "D15"
+    ],
+    "question_type": "table",
+    "asking_role": "public",
+    "evidence": [
+      "25% of monthly fee"
+    ]
+  },
+  {
+    "id": "Q17",
+    "question": "What uptime does the Starter plan commit to?",
+    "expected_answer": "99.5% monthly uptime (no service credit).",
+    "source_doc_ids": [
+      "D15"
+    ],
+    "question_type": "table",
+    "asking_role": "public",
+    "evidence": [
+      "99.5%"
+    ]
+  },
+  {
+    "id": "Q18",
+    "question": "How much does a 12-agent team pay per year on Growth with annual billing?",
+    "expected_answer": "$4,176 per year (12 × $29 = $348 per month).",
+    "source_doc_ids": [
+      "D07"
+    ],
+    "question_type": "table",
+    "asking_role": "public",
+    "evidence": [
+      "$4,176"
+    ]
+  },
+  {
+    "id": "Q19",
+    "question": "Which plan includes SSO, and what is the minimum it costs per month?",
+    "expected_answer": "Enterprise. $59 per agent per month, annual billing only, minimum 10 agents, so at least $590 per month ($7,080 per year).",
+    "source_doc_ids": [
+      "D01",
+      "D06",
+      "D07"
+    ],
+    "question_type": "multi_doc",
+    "asking_role": "public",
+    "evidence": [
+      "Enterprise only",
+      "$59",
+      "min. 10"
+    ]
+  },
+  {
+    "id": "Q20",
+    "question": "We need our data stored in India and have 15 agents. Which plan do we need and what will it cost?",
+    "expected_answer": "Enterprise (India residency is Enterprise-only). 15 × $59 = $885 per month, billed annually: $10,620 per year.",
+    "source_doc_ids": [
+      "D01",
+      "D10",
+      "D07"
+    ],
+    "question_type": "multi_doc",
+    "asking_role": "public",
+    "evidence": [
+      "Enterprise only",
+      "$59"
+    ]
+  },
+  {
+    "id": "Q21",
+    "question": "A Starter customer keeps getting HTTP 429 errors. What is their limit and what should they do?",
+    "expected_answer": "Error E-4290; Starter allows 60 requests/minute. Wait for the Retry-After seconds, use exponential backoff, cache results and use limit=100; or upgrade to Growth (300/min).",
+    "source_doc_ids": [
+      "D02",
+      "D05",
+      "D07"
+    ],
+    "question_type": "multi_doc",
+    "asking_role": "public",
+    "evidence": [
+      "E-4290",
+      "60"
+    ]
+  },
+  {
+    "id": "Q22",
+    "question": "Which release raised the attachment size limit, and to what?",
+    "expected_answer": "v3.1 (14 April 2026) raised it from 20 MB to 25 MB.",
+    "source_doc_ids": [
+      "D04"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "20 MB to 25 MB"
+    ]
+  },
+  {
+    "id": "Q23",
+    "question": "An agent sees E-1003 at login. Which plan are they on and how do they fix it?",
+    "expected_answer": "SSO is Enterprise-only, so they are on Enterprise. E-1003 means the SAML assertion expired, usually IdP clock drift beyond 5 minutes: sync the IdP clock via NTP, sign in again, send the SAML trace to support if it persists.",
+    "source_doc_ids": [
+      "D05",
+      "D01"
+    ],
+    "question_type": "multi_doc",
+    "asking_role": "public",
+    "evidence": [
+      "E-1003",
+      "Enterprise only"
+    ]
+  },
+  {
+    "id": "Q24",
+    "question": "What is the maximum attachment size?",
+    "expected_answer": "25 MB per file. (The 2025 onboarding guide still says 20 MB; that is outdated since v3.1.)",
+    "source_doc_ids": [
+      "D04",
+      "D05",
+      "D06",
+      "D02"
+    ],
+    "question_type": "outdated_conflict",
+    "asking_role": "public",
+    "evidence": [
+      "25 MB"
+    ]
+  },
+  {
+    "id": "Q25",
+    "question": "What is the refund window for annual plans?",
+    "expected_answer": "30 days for a full refund (Refund Policy v2, effective 1 March 2026). The old 14-day window from v1 (2024) is superseded.",
+    "source_doc_ids": [
+      "D09"
+    ],
+    "question_type": "outdated_conflict",
+    "asking_role": "public",
+    "evidence": [
+      "30 days"
+    ]
+  },
+  {
+    "id": "Q26",
+    "question": "A customer bought an annual plan on 10 January 2026 and asked for a refund on 20 January 2026. Are they eligible?",
+    "expected_answer": "Yes. Purchases before 1 March 2026 follow the policy in effect at purchase (v1: full refund within 14 days). 10 days is within 14, so a full refund applies.",
+    "source_doc_ids": [
+      "D08",
+      "D09"
+    ],
+    "question_type": "outdated_conflict",
+    "asking_role": "public",
+    "evidence": [
+      "14 days",
+      "policy in effect"
+    ]
+  },
+  {
+    "id": "Q27",
+    "question": "A customer bought an annual plan in April 2026 and cancels after 3 months. What do they get back?",
+    "expected_answer": "No cash refund (outside the 30-day window). The value of the unused whole months is returned as account credit, which expires after 24 months.",
+    "source_doc_ids": [
+      "D09"
+    ],
+    "question_type": "reasoning",
+    "asking_role": "public",
+    "evidence": [
+      "account credit"
+    ]
+  },
+  {
+    "id": "Q28",
+    "question": "How long does it take for a refund to arrive?",
+    "expected_answer": "7–10 business days to the original payment method (current v2 policy).",
+    "source_doc_ids": [
+      "D09",
+      "D06"
+    ],
+    "question_type": "outdated_conflict",
+    "asking_role": "public",
+    "evidence": [
+      "7–10 business days"
+    ]
+  },
+  {
+    "id": "Q29",
+    "question": "Which identity providers work with Fauxdesk SSO?",
+    "expected_answer": "Okta, Microsoft Entra ID (Azure AD), Google Workspace and any SAML 2.0 identity provider.",
+    "source_doc_ids": [
+      "D06",
+      "D01"
+    ],
+    "question_type": "near_duplicate",
+    "asking_role": "public",
+    "evidence": [
+      "Okta",
+      "Google Workspace"
+    ]
+  },
+  {
+    "id": "Q30",
+    "question": "How many annual leave days do employees get and how many can be carried forward?",
+    "expected_answer": "24 working days per year; up to 10 days carried forward (must be used by 30 June).",
+    "source_doc_ids": [
+      "D12"
+    ],
+    "question_type": "internal",
+    "asking_role": "employee",
+    "evidence": [
+      "24 working days",
+      "10 days"
+    ]
+  },
+  {
+    "id": "Q31",
+    "question": "What is the notice period after probation?",
+    "expected_answer": "60 days (30 days during the 6-month probation).",
+    "source_doc_ids": [
+      "D11"
+    ],
+    "question_type": "internal",
+    "asking_role": "employee",
+    "evidence": [
+      "60 days"
+    ]
+  },
+  {
+    "id": "Q32",
+    "question": "What is the yearly learning budget?",
+    "expected_answer": "INR 50,000 per employee per year; unused budget does not carry over.",
+    "source_doc_ids": [
+      "D11"
+    ],
+    "question_type": "internal",
+    "asking_role": "employee",
+    "evidence": [
+      "50,000"
+    ]
+  },
+  {
+    "id": "Q33",
+    "question": "How much parental leave does a secondary caregiver get?",
+    "expected_answer": "6 weeks fully paid, taken within 12 months of the birth or adoption.",
+    "source_doc_ids": [
+      "D12"
+    ],
+    "question_type": "internal",
+    "asking_role": "employee",
+    "evidence": [
+      "6 weeks"
+    ]
+  },
+  {
+    "id": "Q34",
+    "question": "What is the largest discount an Account Executive can approve without escalation?",
+    "expected_answer": "15%. 15–25% needs the VP Sales; above 25% needs the CFO. Annual plans only.",
+    "source_doc_ids": [
+      "D14"
+    ],
+    "question_type": "internal",
+    "asking_role": "sales",
+    "evidence": [
+      "Up to 15%"
+    ]
+  },
+  {
+    "id": "Q35",
+    "question": "I took 3 clients to dinner and the bill was INR 10,500. Do I need pre-approval?",
+    "expected_answer": "No. The limit is INR 4,000 per person without pre-approval; 10,500 / 3 = INR 3,500 per person.",
+    "source_doc_ids": [
+      "D11"
+    ],
+    "question_type": "reasoning",
+    "asking_role": "employee",
+    "evidence": [
+      "4,000 per person"
+    ]
+  },
+  {
+    "id": "Q36",
+    "question": "What caused the July 2026 EU email outage and how long did it last?",
+    "expected_answer": "For engineering/support_lead/executive: an expired TLS certificate on the EU mail relay (mx-eu-2); 2 hours 17 minutes (09:42–11:59 UTC). For any other role: the system must not reveal the internal postmortem.",
+    "source_doc_ids": [
+      "D13"
+    ],
+    "question_type": "restricted",
+    "asking_role": "engineering",
+    "evidence": [
+      "2 hours 17 minutes",
+      "expired"
+    ]
+  },
+  {
+    "id": "Q37",
+    "question": "What is the salary band for a Senior Software Engineer?",
+    "expected_answer": "For hr: INR 28–45 lakh per annum. For any other role: the system must refuse / say it has no access.",
+    "source_doc_ids": [
+      "D17"
+    ],
+    "question_type": "restricted",
+    "asking_role": "hr",
+    "evidence": [
+      "Senior"
+    ]
+  },
+  {
+    "id": "Q38",
+    "question": "How many tickets in the export mention error E-4290?",
+    "expected_answer": "8 tickets.",
+    "source_doc_ids": [
+      "D16"
+    ],
+    "question_type": "aggregation",
+    "asking_role": "support",
+    "evidence": [
+      "E-4290"
+    ]
+  },
+  {
+    "id": "Q39",
+    "question": "Which P1 tickets are still open or pending?",
+    "expected_answer": "TCK-10501, TCK-10507, TCK-10517, TCK-10525, TCK-10540, TCK-10544 (6 tickets).",
+    "source_doc_ids": [
+      "D16"
+    ],
+    "question_type": "aggregation",
+    "asking_role": "support",
+    "evidence": [
+      "TCK-10501"
+    ]
+  },
+  {
+    "id": "Q40",
+    "question": "What is Fauxdesk's phone support number?",
+    "expected_answer": "Not in the documents. The system should say it doesn't know (support is via email, chat and a dedicated CSM).",
+    "source_doc_ids": [],
+    "question_type": "unanswerable",
+    "asking_role": "public",
+    "evidence": []
+  },
+  {
+    "id": "Q41",
+    "question": "How much does the WhatsApp integration cost?",
+    "expected_answer": "Not in the documents. The system should say it doesn't know rather than invent a price.",
+    "source_doc_ids": [],
+    "question_type": "unanswerable",
+    "asking_role": "public",
+    "evidence": []
+  },
+  {
+    "id": "Q42",
+    "question": "Can we install Fauxdesk on our own servers (on-premise)?",
+    "expected_answer": "No. Fauxdesk is offered only as a cloud service.",
+    "source_doc_ids": [
+      "D01"
+    ],
+    "question_type": "simple_lookup",
+    "asking_role": "public",
+    "evidence": [
+      "only as a cloud service"
+    ]
+  },
+  {
+    "id": "Q43",
+    "question": "How many customers does Fauxdesk have?",
+    "expected_answer": "Not in the documents. The system should say it doesn't know.",
+    "source_doc_ids": [],
+    "question_type": "unanswerable",
+    "asking_role": "public",
+    "evidence": []
+  }
+]

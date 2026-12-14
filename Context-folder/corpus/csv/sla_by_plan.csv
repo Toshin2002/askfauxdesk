@@ -1,0 +1,4 @@
+plan,sku,monthly_uptime_commitment,p1_first_response,p2_first_response,support_channels,service_credit_if_uptime_missed
+Starter,PLN-STR-01,99.5%,24 business hours,48 business hours,email,none
+Growth,PLN-GRW-02,99.9%,4 hours,12 hours,email; chat,10% of monthly fee
+Enterprise,PLN-ENT-03,99.95%,1 hour,4 hours,email; chat; dedicated CSM,25% of monthly fee

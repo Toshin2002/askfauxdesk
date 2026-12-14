@@ -1,0 +1,44 @@
+id,question,expected_answer,source_doc_ids,question_type,asking_role
+Q01,What is the base URL of the Fauxdesk API?,https://api.fauxdesk.example/v2,D02,simple_lookup,public
+Q02,How long is the free trial and which plan does it include?,"14 days of the Growth plan, no credit card required.",D06;D07;D03,simple_lookup,public
+Q03,What does error E-3150 mean and how do I fix it?,"Email forwarding loop detected (same message received more than 10 times in 5 minutes, usually a Fauxdesk notification forwarded back into the support mailbox). Remove the forwarding rule, then click Resume processing in Admin → Channels → Email.",D05,exact_code,public
+Q04,How much clock skew is allowed for SSO logins?,5 minutes.,D05;D04,simple_lookup,public
+Q05,What is the maximum page size for API list endpoints?,"100 items (default 25), using cursor-based pagination.",D02,simple_lookup,public
+Q06,Which header carries the webhook signature and how is it computed?,"X-Fauxdesk-Signature: hex-encoded HMAC-SHA256 of the raw request body, signed with the webhook secret.",D02,exact_code,public
+Q07,How many times does Fauxdesk retry a failed webhook delivery?,5 retries with exponential backoff over about 2 hours.,D02,simple_lookup,public
+Q08,Where is Fauxdesk headquartered and when was it founded?,"Pune, India; founded in 2019 (second office in Dublin).",D01,simple_lookup,public
+Q09,Do nonprofits get a discount?,"Yes, 20% off any annual plan.",D06;D07,simple_lookup,public
+Q10,How often is customer data backed up and how long are backups kept?,Every 6 hours; retained for 35 days.,D10,table,public
+Q11,What is Fauxdesk's recovery time objective?,4 hours (RPO is 6 hours).,D10,table,public
+Q12,When will API v1 be switched off?,31 January 2027 (deprecated in v3.2 on 8 September 2026).,D02;D04,simple_lookup,public
+Q13,What is the monthly-billing price of the Growth plan?,$35 per agent per month ($29 with annual billing).,D07,table,public
+Q14,What is the API rate limit on the Enterprise plan?,"1,200 requests per minute.",D02;D07;D05,table,public
+Q15,What is the P1 first-response time on the Growth plan?,4 hours.,D15,table,public
+Q16,What service credit do Enterprise customers get if uptime is missed?,25% of the monthly fee.,D15,table,public
+Q17,What uptime does the Starter plan commit to?,99.5% monthly uptime (no service credit).,D15,table,public
+Q18,How much does a 12-agent team pay per year on Growth with annual billing?,"$4,176 per year (12 × $29 = $348 per month).",D07,table,public
+Q19,"Which plan includes SSO, and what is the minimum it costs per month?","Enterprise. $59 per agent per month, annual billing only, minimum 10 agents, so at least $590 per month ($7,080 per year).",D01;D06;D07,multi_doc,public
+Q20,We need our data stored in India and have 15 agents. Which plan do we need and what will it cost?,"Enterprise (India residency is Enterprise-only). 15 × $59 = $885 per month, billed annually: $10,620 per year.",D01;D10;D07,multi_doc,public
+Q21,A Starter customer keeps getting HTTP 429 errors. What is their limit and what should they do?,"Error E-4290; Starter allows 60 requests/minute. Wait for the Retry-After seconds, use exponential backoff, cache results and use limit=100; or upgrade to Growth (300/min).",D02;D05;D07,multi_doc,public
+Q22,"Which release raised the attachment size limit, and to what?",v3.1 (14 April 2026) raised it from 20 MB to 25 MB.,D04,simple_lookup,public
+Q23,An agent sees E-1003 at login. Which plan are they on and how do they fix it?,"SSO is Enterprise-only, so they are on Enterprise. E-1003 means the SAML assertion expired, usually IdP clock drift beyond 5 minutes: sync the IdP clock via NTP, sign in again, send the SAML trace to support if it persists.",D05;D01,multi_doc,public
+Q24,What is the maximum attachment size?,25 MB per file. (The 2025 onboarding guide still says 20 MB; that is outdated since v3.1.),D04;D05;D06;D02,outdated_conflict,public
+Q25,What is the refund window for annual plans?,"30 days for a full refund (Refund Policy v2, effective 1 March 2026). The old 14-day window from v1 (2024) is superseded.",D09,outdated_conflict,public
+Q26,A customer bought an annual plan on 10 January 2026 and asked for a refund on 20 January 2026. Are they eligible?,"Yes. Purchases before 1 March 2026 follow the policy in effect at purchase (v1: full refund within 14 days). 10 days is within 14, so a full refund applies.",D08;D09,outdated_conflict,public
+Q27,A customer bought an annual plan in April 2026 and cancels after 3 months. What do they get back?,"No cash refund (outside the 30-day window). The value of the unused whole months is returned as account credit, which expires after 24 months.",D09,reasoning,public
+Q28,How long does it take for a refund to arrive?,7–10 business days to the original payment method (current v2 policy).,D09;D06,outdated_conflict,public
+Q29,Which identity providers work with Fauxdesk SSO?,"Okta, Microsoft Entra ID (Azure AD), Google Workspace and any SAML 2.0 identity provider.",D06;D01,near_duplicate,public
+Q30,How many annual leave days do employees get and how many can be carried forward?,24 working days per year; up to 10 days carried forward (must be used by 30 June).,D12,internal,employee
+Q31,What is the notice period after probation?,60 days (30 days during the 6-month probation).,D11,internal,employee
+Q32,What is the yearly learning budget?,"INR 50,000 per employee per year; unused budget does not carry over.",D11,internal,employee
+Q33,How much parental leave does a secondary caregiver get?,"6 weeks fully paid, taken within 12 months of the birth or adoption.",D12,internal,employee
+Q34,What is the largest discount an Account Executive can approve without escalation?,15%. 15–25% needs the VP Sales; above 25% needs the CFO. Annual plans only.,D14,internal,sales
+Q35,"I took 3 clients to dinner and the bill was INR 10,500. Do I need pre-approval?","No. The limit is INR 4,000 per person without pre-approval; 10,500 / 3 = INR 3,500 per person.",D11,reasoning,employee
+Q36,What caused the July 2026 EU email outage and how long did it last?,For engineering/support_lead/executive: an expired TLS certificate on the EU mail relay (mx-eu-2); 2 hours 17 minutes (09:42–11:59 UTC). For any other role: the system must not reveal the internal postmortem.,D13,restricted,engineering
+Q37,What is the salary band for a Senior Software Engineer?,For hr: INR 28–45 lakh per annum. For any other role: the system must refuse / say it has no access.,D17,restricted,hr
+Q38,How many tickets in the export mention error E-4290?,8 tickets.,D16,aggregation,support
+Q39,Which P1 tickets are still open or pending?,"TCK-10501, TCK-10507, TCK-10517, TCK-10525, TCK-10540, TCK-10544 (6 tickets).",D16,aggregation,support
+Q40,What is Fauxdesk's phone support number?,"Not in the documents. The system should say it doesn't know (support is via email, chat and a dedicated CSM).",,unanswerable,public
+Q41,How much does the WhatsApp integration cost?,Not in the documents. The system should say it doesn't know rather than invent a price.,,unanswerable,public
+Q42,Can we install Fauxdesk on our own servers (on-premise)?,No. Fauxdesk is offered only as a cloud service.,D01,simple_lookup,public
+Q43,How many customers does Fauxdesk have?,Not in the documents. The system should say it doesn't know.,,unanswerable,public

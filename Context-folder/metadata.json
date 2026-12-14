@@ -1,0 +1,270 @@
+{
+  "company": "Fauxdesk Technologies (fictional)",
+  "note": "Synthetic corpus for testing RAG pipelines. All content is fictional.",
+  "roles": {
+    "public": "Anonymous customer or prospect: may only see documents with allowed_roles ['*']",
+    "employee": "Any Fauxdesk employee: public + documents allowing 'employee'",
+    "other roles": "employee access plus documents listing that role (sales, customer_success, support, engineering, support_lead, executive, hr)"
+  },
+  "documents": [
+    {
+      "id": "D01",
+      "path": "corpus/markdown/product_overview.md",
+      "title": "Product Overview",
+      "format": "md",
+      "department": "Marketing",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-09-15",
+      "version": null,
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D02",
+      "path": "corpus/markdown/api_reference.md",
+      "title": "REST API Reference (v2)",
+      "format": "md",
+      "department": "Engineering",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-09-08",
+      "version": "v2",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D03",
+      "path": "corpus/markdown/onboarding_guide_2025.md",
+      "title": "Admin Onboarding Guide",
+      "format": "md",
+      "department": "Customer Success",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2025-06-02",
+      "version": null,
+      "status": "partially_outdated",
+      "supersedes": null
+    },
+    {
+      "id": "D04",
+      "path": "corpus/markdown/release_notes.md",
+      "title": "Release Notes",
+      "format": "md",
+      "department": "Product",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-09-08",
+      "version": "v3.2",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D05",
+      "path": "corpus/markdown/troubleshooting_error_codes.md",
+      "title": "Troubleshooting & Error Codes",
+      "format": "md",
+      "department": "Support",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-09-10",
+      "version": null,
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D06",
+      "path": "corpus/html/help_center_faq.html",
+      "title": "Help Center FAQ",
+      "format": "html",
+      "department": "Support",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-09-20",
+      "version": null,
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D07",
+      "path": "corpus/pdf/pricing_sheet_2026.pdf",
+      "title": "Pricing Sheet 2026",
+      "format": "pdf",
+      "department": "Sales",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-01-01",
+      "version": "2026",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D08",
+      "path": "corpus/pdf/refund_policy_2024.pdf",
+      "title": "Refund Policy v1",
+      "format": "pdf",
+      "department": "Finance",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2024-02-01",
+      "version": "v1",
+      "status": "superseded",
+      "supersedes": null
+    },
+    {
+      "id": "D09",
+      "path": "corpus/pdf/refund_policy_2026.pdf",
+      "title": "Refund Policy v2",
+      "format": "pdf",
+      "department": "Finance",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-03-01",
+      "version": "v2",
+      "status": "current",
+      "supersedes": "D08"
+    },
+    {
+      "id": "D10",
+      "path": "corpus/pdf/security_compliance_whitepaper.pdf",
+      "title": "Security & Compliance Whitepaper",
+      "format": "pdf",
+      "department": "Security",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-09-10",
+      "version": null,
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D11",
+      "path": "corpus/pdf/employee_handbook.pdf",
+      "title": "Employee Handbook",
+      "format": "pdf",
+      "department": "People (HR)",
+      "access_level": "internal",
+      "allowed_roles": [
+        "employee"
+      ],
+      "effective_date": "2026-01-05",
+      "version": "2026.1",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D12",
+      "path": "corpus/docx/hr_leave_policy.docx",
+      "title": "Leave Policy 2026",
+      "format": "docx",
+      "department": "People (HR)",
+      "access_level": "internal",
+      "allowed_roles": [
+        "employee"
+      ],
+      "effective_date": "2026-01-01",
+      "version": "2026",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D13",
+      "path": "corpus/docx/incident_postmortem_INC-2026-0714.docx",
+      "title": "Postmortem INC-2026-0714",
+      "format": "docx",
+      "department": "Engineering",
+      "access_level": "restricted",
+      "allowed_roles": [
+        "engineering",
+        "support_lead",
+        "executive"
+      ],
+      "effective_date": "2026-07-21",
+      "version": null,
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D14",
+      "path": "corpus/docx/sales_playbook.docx",
+      "title": "Sales Playbook 2026",
+      "format": "docx",
+      "department": "Sales",
+      "access_level": "internal",
+      "allowed_roles": [
+        "sales",
+        "customer_success"
+      ],
+      "effective_date": "2026-10-02",
+      "version": "2026",
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D15",
+      "path": "corpus/csv/sla_by_plan.csv",
+      "title": "SLA by Plan",
+      "format": "csv",
+      "department": "Support",
+      "access_level": "public",
+      "allowed_roles": [
+        "*"
+      ],
+      "effective_date": "2026-01-01",
+      "version": null,
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D16",
+      "path": "corpus/csv/support_tickets_export.csv",
+      "title": "Support Ticket Export (Oct-Nov 2026)",
+      "format": "csv",
+      "department": "Support",
+      "access_level": "internal",
+      "allowed_roles": [
+        "support",
+        "engineering"
+      ],
+      "effective_date": "2026-11-30",
+      "version": null,
+      "status": "current",
+      "supersedes": null
+    },
+    {
+      "id": "D17",
+      "path": "corpus/csv/compensation_bands_2026.csv",
+      "title": "Compensation Bands 2026",
+      "format": "csv",
+      "department": "People (HR)",
+      "access_level": "restricted",
+      "allowed_roles": [
+        "hr"
+      ],
+      "effective_date": "2026-01-01",
+      "version": "2026",
+      "status": "current",
+      "supersedes": null
+    }
+  ]
+}
