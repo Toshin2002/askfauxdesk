@@ -20,7 +20,7 @@ access control, grounded generation, and evaluation.
 ```
 src/askfauxdesk/
   ingest.py       parse corpus files (md/html/pdf/docx/csv) + attach metadata.json
-  cli.py          `askfauxdesk` command (inspect)
+  cli.py          `askfauxdesk` command (inspect, chunks)
   chunking.py     split documents into chunks
   embeddings.py   text -> vectors
   store.py        Postgres/pgvector persistence
@@ -53,6 +53,7 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Start Postgres + pgvector | `docker compose up -d --wait` | `make db-up` |
 | Check DB + pgvector | `uv run --env-file .env python scripts/db_check.py` | `make db-check` |
 | Parse corpus + print summary | `uv run askfauxdesk inspect` | `make inspect` |
+| Chunk stats / one doc's chunks | `uv run askfauxdesk chunks [--doc D07] [--chunk-size N --overlap N]` | `make chunks` |
 | Ingest / eval / serve | not implemented yet | `make ingest` / `make eval` / `make serve` |
 
 Add dependencies with `uv add <pkg>` (dev-only: `uv add --dev <pkg>`). Never use `pip install`:

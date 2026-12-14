@@ -1,4 +1,4 @@
-.PHONY: install lint format test check db-up db-check inspect ingest eval serve
+.PHONY: install lint format test check db-up db-check inspect chunks ingest eval serve
 
 install:
 	uv sync
@@ -22,6 +22,9 @@ db-check:
 
 inspect:
 	uv run askfauxdesk inspect
+
+chunks:
+	uv run askfauxdesk chunks
 
 # Placeholders: implemented in later steps
 ingest:

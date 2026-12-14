@@ -4,36 +4,29 @@ from __future__ import annotations
 
 import argparse
 import os
+import statistics
 import sys
 
-from askfauxdesk.ingest import MissingMetadataError, load_corpus
+from askfauxdesk.chunking import Chunk, ChunkConfig, chunk_documents
+from askfauxdesk.ingest import MissingMetadataError, ParsedDocument, load_corpus
 
 DEFAULT_CORPUS_DIR = "Context-folder/corpus"
 DEFAULT_METADATA_PATH = "Context-folder/metadata.json"
+SMALL_CHUNK_TOKENS = 30  # chunks below this are flagged: often too little text to match well
 
 
-def inspect_corpus(corpus_dir: str, metadata_path: str) -> int:
-    """Parse the whole corpus and print one summary row per document."""
+def _load(corpus_dir: str, metadata_path: str) -> list[ParsedDocument] | None:
+    """Load the corpus, or print the error and return None."""
     try:
-        documents = load_corpus(corpus_dir, metadata_path)
+        return load_corpus(corpus_dir, metadata_path)
     except MissingMetadataError as err:
         print(f"error: {err}", file=sys.stderr)
-        return 1
+        return None
 
-    header = ["doc_id", "format", "sections", "chars", "status", "allowed_roles"]
-    rows = [
-        [
-            doc.doc_id,
-            doc.format,
-            str(len(doc.sections)),
-            f"{sum(len(s.text) for s in doc.sections):,}",
-            doc.status or "-",
-            ", ".join(doc.allowed_roles) or "-",
-        ]
-        for doc in documents
-    ]
+
+def _print_table(header: list[str], rows: list[list[str]], numeric: set[int]) -> None:
+    """Print aligned columns; columns in `numeric` are right-aligned."""
     widths = [max(len(row[i]) for row in [header, *rows]) for i in range(len(header))]
-    numeric = {2, 3}  # right-align the number columns
 
     def line(cells: list[str]) -> str:
         return "  ".join(
@@ -46,31 +39,159 @@ def inspect_corpus(corpus_dir: str, metadata_path: str) -> int:
     for row in rows:
         print(line(row))
 
+
+# --------------------------------------------------------------------------- inspect
+
+
+def inspect_corpus(corpus_dir: str, metadata_path: str) -> int:
+    """Parse the whole corpus and print one summary row per document."""
+    documents = _load(corpus_dir, metadata_path)
+    if documents is None:
+        return 1
+
+    rows = [
+        [
+            doc.doc_id,
+            doc.format,
+            str(len(doc.sections)),
+            f"{sum(len(s.text) for s in doc.sections):,}",
+            doc.status or "-",
+            ", ".join(doc.allowed_roles) or "-",
+        ]
+        for doc in documents
+    ]
+    _print_table(
+        ["doc_id", "format", "sections", "chars", "status", "allowed_roles"], rows, numeric={2, 3}
+    )
+
     sections = sum(len(doc.sections) for doc in documents)
     chars = sum(len(s.text) for doc in documents for s in doc.sections)
     print(f"\n{len(documents)} documents, {sections} sections, {chars:,} characters")
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="askfauxdesk", description="AskFauxdesk RAG assistant")
-    commands = parser.add_subparsers(dest="command", required=True)
+# --------------------------------------------------------------------------- chunks
 
-    inspect = commands.add_parser("inspect", help="parse the whole corpus and print a summary")
-    inspect.add_argument(
+
+def _is_small(chunk: Chunk) -> bool:
+    return chunk.token_count < SMALL_CHUNK_TOKENS
+
+
+def _stats(tokens: list[int]) -> list[str]:
+    return [str(min(tokens)), f"{statistics.median(tokens):g}", str(max(tokens))]
+
+
+def _preview(chunk: Chunk, width: int = 80) -> str:
+    flat = chunk.text.replace("\n\n", " | ").replace("\n", " ")
+    return flat if len(flat) <= width else flat[: width - 3] + "..."
+
+
+def _print_chunk_summary(chunks: list[Chunk], config: ChunkConfig) -> None:
+    by_doc: dict[str, list[Chunk]] = {}
+    for chunk in chunks:
+        by_doc.setdefault(chunk.doc_id, []).append(chunk)
+    small = [c for c in chunks if _is_small(c)]
+
+    print(
+        f"{len(chunks)} chunks from {len(by_doc)} documents "
+        f"(chunk_size={config.chunk_size}, overlap={config.overlap})"
+    )
+    low, median, high = _stats([c.token_count for c in chunks])
+    print(f"tokens per chunk: min {low} / median {median} / max {high}")
+    print(f"small chunks (< {SMALL_CHUNK_TOKENS} tokens): {len(small)}\n")
+
+    rows = [
+        [doc_id, str(len(group)), *_stats([c.token_count for c in group])]
+        + [str(sum(_is_small(c) for c in group))]
+        for doc_id, group in by_doc.items()
+    ]
+    _print_table(["doc_id", "chunks", "min", "median", "max", "small"], rows, {1, 2, 3, 4, 5})
+
+    if small:
+        print(f"\nSmall chunks (< {SMALL_CHUNK_TOKENS} tokens):")
+        rows = [[c.doc_id, f"#{c.position}", str(c.token_count), _preview(c)] for c in small]
+        _print_table(["doc_id", "pos", "tokens", "text"], rows, numeric={2})
+
+
+def _print_doc_chunks(chunks: list[Chunk], doc_id: str) -> int:
+    selected = [c for c in chunks if c.doc_id.lower() == doc_id.lower()]
+    if not selected:
+        valid = ", ".join(sorted({c.doc_id for c in chunks}))
+        print(f"error: unknown doc_id {doc_id!r}. Valid ids: {valid}", file=sys.stderr)
+        return 1
+
+    first = selected[0]
+    print(f"{first.doc_id}: {first.title} ({len(selected)} chunks)\n")
+    for chunk in selected:
+        flag = "  [SMALL]" if _is_small(chunk) else ""
+        print(
+            f"=== {chunk.doc_id} #{chunk.position}  id={chunk.chunk_id}  "
+            f"{chunk.token_count} tokens{flag}"
+        )
+        print(chunk.text)
+        print()
+    return 0
+
+
+def show_chunks(
+    corpus_dir: str, metadata_path: str, config: ChunkConfig, doc_id: str | None = None
+) -> int:
+    """Chunk the corpus; print statistics, or every chunk of one document."""
+    documents = _load(corpus_dir, metadata_path)
+    if documents is None:
+        return 1
+    chunks = chunk_documents(documents, config)
+    if doc_id is not None:
+        return _print_doc_chunks(chunks, doc_id)
+    if not chunks:
+        print("0 chunks")
+        return 0
+    _print_chunk_summary(chunks, config)
+    return 0
+
+
+# --------------------------------------------------------------------------- entry point
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Don't crash on characters the Windows console can't show (e.g. "—"); replace them.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+    corpus_args = argparse.ArgumentParser(add_help=False)
+    corpus_args.add_argument(
         "--corpus-dir",
         default=os.environ.get("CORPUS_DIR", DEFAULT_CORPUS_DIR),
         help="folder of documents to parse (env: CORPUS_DIR)",
     )
-    inspect.add_argument(
+    corpus_args.add_argument(
         "--metadata",
         default=os.environ.get("METADATA_PATH", DEFAULT_METADATA_PATH),
         help="path to metadata.json (env: METADATA_PATH)",
     )
 
+    parser = argparse.ArgumentParser(prog="askfauxdesk", description="AskFauxdesk RAG assistant")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "inspect", parents=[corpus_args], help="parse the whole corpus and print a summary"
+    )
+    chunks = commands.add_parser(
+        "chunks", parents=[corpus_args], help="chunk the corpus and print chunk statistics"
+    )
+    chunks.add_argument("--doc", metavar="DOC_ID", help="show every chunk of one document (D07)")
+    chunks.add_argument("--chunk-size", type=int, default=ChunkConfig.chunk_size)
+    chunks.add_argument("--overlap", type=int, default=ChunkConfig.overlap)
+
     args = parser.parse_args(argv)
     if args.command == "inspect":
         return inspect_corpus(args.corpus_dir, args.metadata)
+    if args.command == "chunks":
+        try:
+            config = ChunkConfig(chunk_size=args.chunk_size, overlap=args.overlap)
+        except ValueError as err:
+            parser.error(str(err))  # prints usage + message, exits with code 2
+        return show_chunks(args.corpus_dir, args.metadata, config, args.doc)
     return 2  # unreachable: argparse rejects unknown commands
 
 

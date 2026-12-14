@@ -1,12 +1,10 @@
-"""Tests for loading the whole corpus with metadata.json, and the `inspect` CLI."""
+"""Tests for loading the whole corpus with metadata.json."""
 
-import json
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from askfauxdesk.cli import main
 from askfauxdesk.ingest import MissingMetadataError, ParsedDocument, load_corpus
 
 ROOT = Path(__file__).resolve().parents[1] / "Context-folder"
@@ -46,43 +44,6 @@ def test_restricted_document_roles(corpus: dict[str, ParsedDocument]) -> None:
     assert postmortem.allowed_roles == ["engineering", "support_lead", "executive"]
 
 
-def make_corpus(tmp_path: Path, listed: list[str], present: list[str]) -> tuple[Path, Path]:
-    """A tiny corpus with `present` files, of which only `listed` are in metadata.json."""
-    corpus_dir = tmp_path / "corpus"
-    corpus_dir.mkdir()
-    for name in present:
-        (corpus_dir / name).write_text(f"# {name}\n\nSome text.\n", encoding="utf-8")
-    entries = [
-        {"id": f"T{i}", "path": f"corpus/{name}", "allowed_roles": ["*"]}
-        for i, name in enumerate(listed, start=1)
-    ]
-    metadata = tmp_path / "metadata.json"
-    metadata.write_text(json.dumps({"documents": entries}), encoding="utf-8")
-    return corpus_dir, metadata
-
-
-def test_file_without_metadata_fails_loudly(tmp_path: Path) -> None:
-    corpus_dir, metadata = make_corpus(tmp_path, listed=["a.md"], present=["a.md", "b.md"])
+def test_file_without_metadata_fails_loudly(corpus_missing_metadata: tuple[Path, Path]) -> None:
     with pytest.raises(MissingMetadataError, match="b.md"):
-        load_corpus(corpus_dir, metadata)
-
-
-def test_inspect_prints_one_row_per_document(capsys: pytest.CaptureFixture[str]) -> None:
-    code = main(["inspect", "--corpus-dir", str(CORPUS_DIR), "--metadata", str(METADATA)])
-    out = capsys.readouterr().out
-    assert code == 0
-    assert out.splitlines()[0].split() == [
-        "doc_id", "format", "sections", "chars", "status", "allowed_roles",
-    ]  # fmt: skip
-    for n in range(1, 18):
-        assert f"D{n:02d}" in out
-    assert "17 documents" in out
-
-
-def test_inspect_exits_with_error_on_missing_metadata(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    corpus_dir, metadata = make_corpus(tmp_path, listed=["a.md"], present=["a.md", "b.md"])
-    code = main(["inspect", "--corpus-dir", str(corpus_dir), "--metadata", str(metadata)])
-    assert code == 1
-    assert "b.md" in capsys.readouterr().err
+        load_corpus(*corpus_missing_metadata)
