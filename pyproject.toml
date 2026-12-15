@@ -9,9 +9,11 @@ requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.15.0",
     "pdfplumber>=0.11.11",
+    "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.10",
     "python-docx>=1.2.0",
     "pyyaml>=6.0.4",
+    "sentence-transformers>=6.3.0",
 ]
 
 [project.scripts]
@@ -29,6 +31,10 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: loads the embedding model (downloads ~130 MB on first run)",
+    "db: needs a running Postgres (run: uv run --env-file .env pytest); skipped otherwise",
+]
 
 [tool.ruff]
 line-length = 100

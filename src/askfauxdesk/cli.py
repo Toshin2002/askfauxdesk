@@ -150,6 +150,86 @@ def show_chunks(
     return 0
 
 
+# --------------------------------------------------------------------------- migrate
+
+
+def run_migrations() -> int:
+    """Apply pending SQL migrations to the database configured in the environment."""
+    import psycopg  # local imports: inspect/chunks don't need the database
+
+    from askfauxdesk.store import DatabaseConfigError, connect, migrate
+
+    try:
+        with connect() as conn:
+            applied = migrate(conn)
+    except DatabaseConfigError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    except psycopg.OperationalError as err:
+        print(f"error: could not connect to Postgres: {err}", file=sys.stderr)
+        print("Is the database running? Try: make db-up", file=sys.stderr)
+        return 1
+
+    if applied:
+        for name in applied:
+            print(f"applied {name}")
+        print(f"{len(applied)} migration(s) applied")
+    else:
+        print("database is up to date (no pending migrations)")
+    return 0
+
+
+# --------------------------------------------------------------------------- index
+
+
+def index(corpus_dir: str, metadata_path: str) -> int:
+    """Parse, chunk, embed and upsert the corpus; print what changed."""
+    import psycopg
+
+    from askfauxdesk.embeddings import SentenceTransformerEmbedder, model_name_from_env
+    from askfauxdesk.store import DatabaseConfigError, EmptyCorpusError, connect, index_corpus
+
+    documents = _load(corpus_dir, metadata_path)
+    if documents is None:
+        return 1
+    model_name = model_name_from_env()
+
+    def make_embedder() -> SentenceTransformerEmbedder:
+        print(f"loading embedding model {model_name} ...")
+        return SentenceTransformerEmbedder(model_name)
+
+    try:
+        with connect() as conn:
+            report = index_corpus(conn, documents, model_name, make_embedder)
+    except DatabaseConfigError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    except psycopg.errors.UndefinedTable:
+        print("error: the tables don't exist yet. Run: make migrate", file=sys.stderr)
+        return 1
+    except psycopg.OperationalError as err:
+        print(f"error: could not connect to Postgres: {err}", file=sys.stderr)
+        print("Is the database running? Try: make db-up", file=sys.stderr)
+        return 1
+    except EmptyCorpusError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+
+    for label, doc_ids in [
+        ("added", report.added),
+        ("updated", report.updated),
+        ("deleted", report.deleted),
+    ]:
+        if doc_ids:
+            print(f"{label:>8}: {', '.join(doc_ids)}")
+    print(
+        f"added {len(report.added)}, updated {len(report.updated)}, "
+        f"unchanged {len(report.unchanged)}, deleted {len(report.deleted)} "
+        f"({report.chunks_written} chunks written)"
+    )
+    return 0
+
+
 # --------------------------------------------------------------------------- entry point
 
 
@@ -182,8 +262,21 @@ def main(argv: list[str] | None = None) -> int:
     chunks.add_argument("--doc", metavar="DOC_ID", help="show every chunk of one document (D07)")
     chunks.add_argument("--chunk-size", type=int, default=ChunkConfig.chunk_size)
     chunks.add_argument("--overlap", type=int, default=ChunkConfig.overlap)
+    commands.add_parser(
+        "migrate", help="create/update the database schema (settings: POSTGRES_* env vars)"
+    )
+
+    commands.add_parser(
+        "index",
+        parents=[corpus_args],
+        help="parse, chunk, embed and store the corpus (only changed documents are re-embedded)",
+    )
 
     args = parser.parse_args(argv)
+    if args.command == "migrate":
+        return run_migrations()
+    if args.command == "index":
+        return index(args.corpus_dir, args.metadata)
     if args.command == "inspect":
         return inspect_corpus(args.corpus_dir, args.metadata)
     if args.command == "chunks":

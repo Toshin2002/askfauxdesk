@@ -1,9 +1,14 @@
 """Shared test fixtures."""
 
 import json
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
+import psycopg
 import pytest
+
+from askfauxdesk.store import DatabaseConfigError, connect
 
 
 @pytest.fixture
@@ -17,3 +22,26 @@ def corpus_missing_metadata(tmp_path: Path) -> tuple[Path, Path]:
     metadata = tmp_path / "metadata.json"
     metadata.write_text(json.dumps({"documents": entries}), encoding="utf-8")
     return corpus_dir, metadata
+
+
+@pytest.fixture
+def conn() -> Iterator[psycopg.Connection]:
+    """A Postgres connection whose tables live in a fresh, temporary schema.
+
+    Skips the test when no database is configured (run: uv run --env-file .env pytest).
+    The schema is dropped afterwards, so the real tables are never touched.
+    """
+    try:
+        admin = connect(autocommit=True)
+    except (DatabaseConfigError, psycopg.OperationalError) as err:
+        pytest.skip(f"Postgres not available ({err}); run: uv run --env-file .env pytest")
+
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    admin.execute(f"CREATE SCHEMA {schema}")
+    try:
+        # `public` stays on the path so the pgvector type and operators are found.
+        with connect(options=f"-c search_path={schema},public") as test_conn:
+            yield test_conn
+    finally:
+        admin.execute(f"DROP SCHEMA {schema} CASCADE")
+        admin.close()

@@ -11,8 +11,8 @@ access control, grounded generation, and evaluation.
 |---|---|---|
 | Language / env | Python 3.11, managed with **uv** | in place |
 | Lint / test | ruff, pytest | in place |
-| Vector store | Postgres 16 + pgvector, in Docker | DB container in place; schema planned |
-| Embeddings | sentence-transformers | planned |
+| Vector store | Postgres 16 + pgvector, in Docker | DB container, schema migrations, `index` command in place |
+| Embeddings | sentence-transformers, `BAAI/bge-small-en-v1.5` (384-dim) by default | in place |
 | API | FastAPI | planned |
 | LLM | external LLM API, configured via `.env` | planned |
 
@@ -20,16 +20,19 @@ access control, grounded generation, and evaluation.
 ```
 src/askfauxdesk/
   ingest.py       parse corpus files (md/html/pdf/docx/csv) + attach metadata.json
-  cli.py          `askfauxdesk` command (inspect, chunks)
+  cli.py          `askfauxdesk` command (inspect, chunks, migrate, index)
   chunking.py     split documents into chunks
   embeddings.py   text -> vectors
-  store.py        Postgres/pgvector persistence
+  store.py        Postgres/pgvector persistence (connect, migration runner, incremental
+                  indexing keyed on content_hash)
   retrieval.py    query -> relevant chunks, with role-based filtering
   generation.py   prompt + LLM call, grounded answers
   evaluation.py   score retrieval and generation against the eval set
   api.py          FastAPI app
 tests/            pytest tests
 scripts/          utility scripts (db_check.py: connect + enable pgvector)
+migrations/       plain SQL schema migrations (001_init.sql, ...), applied in order;
+                  never edit an applied file, add a new numbered one instead
 docker-compose.yml  Postgres 16 + pgvector, credentials from .env
 Context-folder/   the corpus (also referred to as data/fauxdesk/)
   corpus/         the ONLY folder to ingest (md, html, pdf, docx, csv)
@@ -47,14 +50,18 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 |---|---|---|
 | Install / sync deps | `uv sync` | `make install` |
 | Test | `uv run pytest` | `make test` |
+| Test, skipping model-loading tests | `uv run pytest -m "not slow"` | |
+| Test incl. database tests (`db` marker) | `uv run --env-file .env pytest` | |
 | Lint | `uv run ruff check .` | `make lint` |
 | Format | `uv run ruff format .` | `make format` |
 | Lint + test | | `make check` |
 | Start Postgres + pgvector | `docker compose up -d --wait` | `make db-up` |
 | Check DB + pgvector | `uv run --env-file .env python scripts/db_check.py` | `make db-check` |
+| Create / update DB schema | `uv run --env-file .env askfauxdesk migrate` | `make migrate` |
 | Parse corpus + print summary | `uv run askfauxdesk inspect` | `make inspect` |
 | Chunk stats / one doc's chunks | `uv run askfauxdesk chunks [--doc D07] [--chunk-size N --overlap N]` | `make chunks` |
-| Ingest / eval / serve | not implemented yet | `make ingest` / `make eval` / `make serve` |
+| Index corpus into Postgres (only changed docs re-embedded) | `uv run --env-file .env askfauxdesk index` | `make ingest` |
+| Eval / serve | not implemented yet | `make eval` / `make serve` |
 
 Add dependencies with `uv add <pkg>` (dev-only: `uv add --dev <pkg>`). Never use `pip install`:
 it bypasses `pyproject.toml` and `uv.lock`.

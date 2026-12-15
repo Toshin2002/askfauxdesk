@@ -1,4 +1,4 @@
-.PHONY: install lint format test check db-up db-check inspect chunks ingest eval serve
+.PHONY: install lint format test check db-up db-check migrate inspect chunks ingest eval serve
 
 install:
 	uv sync
@@ -20,16 +20,19 @@ db-up:
 db-check:
 	uv run --env-file .env python scripts/db_check.py
 
+migrate:
+	uv run --env-file .env askfauxdesk migrate
+
 inspect:
 	uv run askfauxdesk inspect
 
 chunks:
 	uv run askfauxdesk chunks
 
-# Placeholders: implemented in later steps
 ingest:
-	@echo "ingest: not implemented yet"
+	uv run --env-file .env askfauxdesk index
 
+# Placeholders: implemented in later steps
 eval:
 	@echo "eval: not implemented yet"
 
