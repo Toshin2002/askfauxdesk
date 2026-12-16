@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.15.0",
+    "groq>=1.7.0",
     "pdfplumber>=0.11.11",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.10",

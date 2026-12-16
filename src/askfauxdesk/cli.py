@@ -6,6 +6,9 @@ import argparse
 import os
 import statistics
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from askfauxdesk.chunking import Chunk, ChunkConfig, chunk_documents
 from askfauxdesk.ingest import MissingMetadataError, ParsedDocument, load_corpus
@@ -204,8 +207,8 @@ def index(corpus_dir: str, metadata_path: str) -> int:
     except DatabaseConfigError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
-    except psycopg.errors.UndefinedTable:
-        print("error: the tables don't exist yet. Run: make migrate", file=sys.stderr)
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        print("error: the database schema is out of date. Run: make migrate", file=sys.stderr)
         return 1
     except psycopg.OperationalError as err:
         print(f"error: could not connect to Postgres: {err}", file=sys.stderr)
@@ -227,6 +230,178 @@ def index(corpus_dir: str, metadata_path: str) -> int:
         f"unchanged {len(report.unchanged)}, deleted {len(report.deleted)} "
         f"({report.chunks_written} chunks written)"
     )
+    return 0
+
+
+# --------------------------------------------------------------------------- search
+
+SEARCH_PREVIEW_CHARS = 200
+
+
+def _body_preview(text: str, width: int = SEARCH_PREVIEW_CHARS) -> str:
+    """The chunk text without its "Title > Heading" prefix line, flattened and shortened."""
+    _, _, body = text.partition("\n\n")
+    flat = " ".join((body or text).split())
+    return flat if len(flat) <= width else flat[: width - 3] + "..."
+
+
+def _print_db_error(err: Exception) -> None:
+    """Explain a database failure (config, schema, connection) in one or two lines."""
+    import psycopg
+
+    if isinstance(err, (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn)):
+        print("error: the database schema is out of date. Run: make migrate", file=sys.stderr)
+    elif isinstance(err, psycopg.OperationalError):
+        print(f"error: could not connect to Postgres: {err}", file=sys.stderr)
+        print("Is the database running? Try: make db-up", file=sys.stderr)
+    else:
+        print(f"error: {err}", file=sys.stderr)
+
+
+def _run_search(query: str, k: int) -> list | None:
+    """vector_search with friendly errors; None (after printing why) if it failed."""
+    import psycopg
+
+    from askfauxdesk.retrieval import vector_search
+    from askfauxdesk.store import DatabaseConfigError
+
+    try:
+        return vector_search(query, k)
+    except (DatabaseConfigError, psycopg.Error) as err:
+        _print_db_error(err)
+    return None
+
+
+def _location(result) -> str:
+    """'Title > heading > path' without repeating the title."""
+    path = result.heading_path
+    if path and path[0] == result.title:
+        path = path[1:]
+    return " > ".join([result.title, *path])
+
+
+def search(query: str, k: int) -> int:
+    """Run a vector search and print the top-k chunks."""
+    results = _run_search(query, k)
+    if results is None:
+        return 1
+    if not results:
+        print("no chunks are indexed yet. Run: make ingest")
+        return 0
+
+    print(f'Top {len(results)} for "{query}" (score = cosine similarity)\n')
+    for rank, result in enumerate(results, start=1):
+        print(f"{rank}. {result.score:.3f}  {result.doc_id}  {_location(result)}")
+        print(f"   {_body_preview(result.text)}")
+        print()
+    return 0
+
+
+# --------------------------------------------------------------------------- ask
+
+
+class Stopwatch:
+    """Wall-clock time per named stage (re-entering a stage adds to it), plus the total."""
+
+    def __init__(self) -> None:
+        self.stages: dict[str, float] = {}
+        self._started = time.perf_counter()
+
+    @contextmanager
+    def stage(self, name: str) -> Iterator[None]:
+        start = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.stages[name] = self.stages.get(name, 0.0) + time.perf_counter() - start
+
+    def total(self) -> float:
+        return time.perf_counter() - self._started
+
+
+def _print_citations(cited: list[str], chunks: list) -> None:
+    print("Citations:")
+    if not cited:
+        print("  (none)")
+    for doc_id in cited:
+        from_doc = [c for c in chunks if c.doc_id == doc_id]
+        first = from_doc[0]
+        sections = []
+        for chunk in from_doc:
+            path = (
+                chunk.heading_path[1:]
+                if chunk.heading_path[:1] == [chunk.title]
+                else chunk.heading_path
+            )
+            section = " > ".join(path)
+            if section and section not in sections:
+                sections.append(section)
+        effective = first.effective_date.isoformat() if first.effective_date else "-"
+        where = f" > {'; '.join(sections)}" if sections else ""
+        print(f"  [{doc_id}] {first.title}{where}  (effective {effective})")
+
+
+ASK_STAGES = ("model load", "embed", "search", "LLM")  # pipeline order, for printing
+
+
+def _print_latency(stopwatch: Stopwatch) -> None:
+    rank = {name: i for i, name in enumerate(ASK_STAGES)}
+    stages = sorted(stopwatch.stages.items(), key=lambda item: rank.get(item[0], len(rank)))
+    rows = [[name, f"{seconds * 1000:,.0f} ms"] for name, seconds in stages]
+    rows.append(["total", f"{stopwatch.total() * 1000:,.0f} ms"])
+    width = max(len(name) for name, _ in rows)
+    value_width = max(len(value) for _, value in rows)
+    print("Latency:")
+    for name, value in rows:
+        print(f"  {name.ljust(width)}  {value.rjust(value_width)}")
+
+
+def ask(question: str, k: int, show_context: bool = False) -> int:
+    """Search + generation: print the answer, its citations and the time of each stage."""
+    import psycopg
+
+    from askfauxdesk import embeddings, generation, retrieval, store
+
+    stopwatch = Stopwatch()
+    try:
+        llm = generation.LLMClient.from_env()  # first: a missing key fails before slow work
+    except generation.LLMError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+
+    try:
+        with stopwatch.stage("search"):  # connecting counts as part of the search stage
+            conn = store.connect()  # before the model load, so a down database fails fast
+        with conn:
+            with stopwatch.stage("model load"):
+                embedder = embeddings.SentenceTransformerEmbedder()
+            with stopwatch.stage("embed"):
+                query_vector = embedder.embed_query(question)
+            with stopwatch.stage("search"):
+                chunks = retrieval.search_by_vector(conn, query_vector, k)
+    except (store.DatabaseConfigError, psycopg.Error) as err:
+        _print_db_error(err)
+        return 1
+
+    try:
+        with stopwatch.stage("LLM"):
+            result = generation.generate_answer(question, chunks, llm)
+    except generation.LLMError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    if not chunks:
+        print("(no chunks are indexed yet. Run: make ingest)\n")
+
+    print(result.answer)
+    print()
+    _print_citations(result.cited_doc_ids, result.chunks)
+    if show_context and result.chunks:
+        print(f"\nContext given to {llm.model} (top {len(result.chunks)} by similarity):")
+        for number, chunk in enumerate(result.chunks, start=1):
+            mark = "  <- cited" if chunk.doc_id in result.cited_doc_ids else ""
+            print(f"  [{number}] {chunk.score:.3f}  {chunk.doc_id}  {_location(chunk)}{mark}")
+    print()
+    _print_latency(stopwatch)
     return 0
 
 
@@ -272,7 +447,30 @@ def main(argv: list[str] | None = None) -> int:
         help="parse, chunk, embed and store the corpus (only changed documents are re-embedded)",
     )
 
+    search_cmd = commands.add_parser(
+        "search", help="vector search: print the chunks most similar to a query"
+    )
+    search_cmd.add_argument("query", help='the question, in quotes: "refund window"')
+    search_cmd.add_argument("-k", type=int, default=5, help="number of results (default 5)")
+
+    ask_cmd = commands.add_parser(
+        "ask", help="answer a question from the documents, with [doc_id] citations (uses the LLM)"
+    )
+    ask_cmd.add_argument("query", help='the question, in quotes: "What is the refund window?"')
+    ask_cmd.add_argument("-k", type=int, default=5, help="chunks given as context (default 5)")
+    ask_cmd.add_argument(
+        "--show-context", action="store_true", help="also list the chunks given to the LLM"
+    )
+
     args = parser.parse_args(argv)
+    if args.command in ("search", "ask"):
+        if args.k < 1:
+            parser.error("-k must be at least 1")
+        if not args.query.strip():
+            parser.error("query is empty")
+        if args.command == "search":
+            return search(args.query, args.k)
+        return ask(args.query, args.k, show_context=args.show_context)
     if args.command == "migrate":
         return run_migrations()
     if args.command == "index":

@@ -51,7 +51,7 @@ def test_missing_settings_raise_clear_error(monkeypatch: pytest.MonkeyPatch) -> 
 
 @pytest.mark.db
 def test_migrate_creates_tables_and_indexes(conn: psycopg.Connection) -> None:
-    assert migrate(conn) == ["001_init.sql"]
+    assert migrate(conn) == ["001_init.sql", "002_chunk_heading_path.sql"]
 
     embedding_type = conn.execute(
         "SELECT format_type(atttypid, atttypmod) FROM pg_attribute"
@@ -71,9 +71,9 @@ def test_migrate_creates_tables_and_indexes(conn: psycopg.Connection) -> None:
 
 @pytest.mark.db
 def test_migrate_twice_applies_nothing_the_second_time(conn: psycopg.Connection) -> None:
-    assert migrate(conn) == ["001_init.sql"]
+    assert migrate(conn) == ["001_init.sql", "002_chunk_heading_path.sql"]
     assert migrate(conn) == []
-    assert conn.execute("SELECT count(*) FROM schema_migrations").fetchone() == (1,)
+    assert conn.execute("SELECT count(*) FROM schema_migrations").fetchone() == (2,)
 
 
 @pytest.mark.db

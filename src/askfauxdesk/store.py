@@ -32,6 +32,11 @@ MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 
 _MIGRATION_NAME = re.compile(r"^(\d+)_\w+\.sql$")
 
+# Part of every content_hash. Bump it when the rows `index` writes change shape (e.g. a new
+# column is filled), so the next `index` run re-writes every document.
+# 2: chunks.heading_path is stored (migration 002).
+INDEX_FORMAT_VERSION = 2
+
 
 class DatabaseConfigError(RuntimeError):
     """A required POSTGRES_* setting is missing from the environment."""
@@ -143,8 +148,9 @@ def _json_safe(value: Any) -> Any:
 def content_hash(doc: ParsedDocument, config: ChunkConfig, model_name: str) -> str:
     """Fingerprint of everything that decides a document's stored rows.
 
-    Covers the parsed text, its metadata (roles, status, dates, ...), the chunking settings
-    and the embedding model, so a change to any of them triggers re-indexing.
+    Covers the parsed text, its metadata (roles, status, dates, ...), the chunking settings,
+    the embedding model and INDEX_FORMAT_VERSION, so a change to any of them triggers
+    re-indexing.
     """
     payload = {
         "title": doc.title,
@@ -153,6 +159,7 @@ def content_hash(doc: ParsedDocument, config: ChunkConfig, model_name: str) -> s
         "metadata": document_metadata(doc),
         "chunking": [config.chunk_size, config.overlap],
         "model": model_name,
+        "index_format": INDEX_FORMAT_VERSION,
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -194,13 +201,15 @@ def replace_document(
         with conn.cursor() as cur:
             cur.executemany(
                 "INSERT INTO chunks"
-                " (chunk_id, doc_id, text, embedding, allowed_roles, status, effective_date)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                " (chunk_id, doc_id, text, heading_path, embedding, allowed_roles, status,"
+                " effective_date)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                 [
                     (
                         c.chunk_id,
                         c.doc_id,
                         c.text,
+                        c.heading_path,
                         vector,
                         c.allowed_roles,
                         c.status,

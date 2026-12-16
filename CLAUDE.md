@@ -14,25 +14,26 @@ access control, grounded generation, and evaluation.
 | Vector store | Postgres 16 + pgvector, in Docker | DB container, schema migrations, `index` command in place |
 | Embeddings | sentence-transformers, `BAAI/bge-small-en-v1.5` (384-dim) by default | in place |
 | API | FastAPI | planned |
-| LLM | external LLM API, configured via `.env` | planned |
+| LLM | Groq (free tier), `openai/gpt-oss-120b` by default; `LLM_PROVIDER`/`LLM_MODEL`/`LLM_API_KEY` in `.env` | in place |
 
 ## Layout
 ```
 src/askfauxdesk/
   ingest.py       parse corpus files (md/html/pdf/docx/csv) + attach metadata.json
-  cli.py          `askfauxdesk` command (inspect, chunks, migrate, index)
+  cli.py          `askfauxdesk` command (inspect, chunks, migrate, index, search, ask)
   chunking.py     split documents into chunks
   embeddings.py   text -> vectors
   store.py        Postgres/pgvector persistence (connect, migration runner, incremental
                   indexing keyed on content_hash)
-  retrieval.py    query -> relevant chunks, with role-based filtering
-  generation.py   prompt + LLM call, grounded answers
+  retrieval.py    query -> relevant chunks (vector_search; role-based filtering planned)
+  generation.py   grounded prompt + thin LLMClient + [doc_id] citation parsing
   evaluation.py   score retrieval and generation against the eval set
   api.py          FastAPI app
 tests/            pytest tests
 scripts/          utility scripts (db_check.py: connect + enable pgvector)
 migrations/       plain SQL schema migrations (001_init.sql, ...), applied in order;
-                  never edit an applied file, add a new numbered one instead
+                  never edit an applied file, add a new numbered one instead. If `index`
+                  must fill a new column, bump store.INDEX_FORMAT_VERSION too
 docker-compose.yml  Postgres 16 + pgvector, credentials from .env
 Context-folder/   the corpus (also referred to as data/fauxdesk/)
   corpus/         the ONLY folder to ingest (md, html, pdf, docx, csv)
@@ -61,6 +62,8 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Parse corpus + print summary | `uv run askfauxdesk inspect` | `make inspect` |
 | Chunk stats / one doc's chunks | `uv run askfauxdesk chunks [--doc D07] [--chunk-size N --overlap N]` | `make chunks` |
 | Index corpus into Postgres (only changed docs re-embedded) | `uv run --env-file .env askfauxdesk index` | `make ingest` |
+| Vector search (top-k chunks, no role filter yet) | `uv run --env-file .env askfauxdesk search "refund window" [-k 5]` | |
+| Answer a question with citations (calls the LLM) | `uv run --env-file .env askfauxdesk ask "What is the refund window?" [-k 5]` | |
 | Eval / serve | not implemented yet | `make eval` / `make serve` |
 
 Add dependencies with `uv add <pkg>` (dev-only: `uv add --dev <pkg>`). Never use `pip install`:
