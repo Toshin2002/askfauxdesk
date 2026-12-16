@@ -405,7 +405,163 @@ def ask(question: str, k: int, show_context: bool = False) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- evaluation
+
+
+def _make_eval_llms(cache_path: str | None):
+    """(generator, judge) as CachedChatModels sharing one cache, or None after an error."""
+    from askfauxdesk import evaluation, generation
+
+    try:
+        generator_llm = generation.LLMClient.from_env()
+        judge_llm = generation.LLMClient(
+            provider=generator_llm.provider,
+            model=os.environ.get("JUDGE_MODEL") or generator_llm.model,
+            api_key=os.environ.get("LLM_API_KEY", ""),
+        )
+    except generation.LLMError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return None
+    cache = evaluation.LLMCache(cache_path)
+    return evaluation.CachedChatModel(generator_llm, cache), evaluation.CachedChatModel(
+        judge_llm, cache
+    )
+
+
+def _print_retrieval_summary(report, k: int) -> None:
+    print(
+        f"Retrieval eval: {report.overall['n']} questions, k={k} "
+        f"(skipped {len(report.skipped)}: {', '.join(report.skipped) or '-'})\n"
+    )
+    rows = [
+        [name, str(s["n"]), f"{s['recall']:.3f}", f"{s['mrr']:.3f}"]
+        for name, s in [*report.by_type.items(), ("OVERALL", report.overall)]
+    ]
+    _print_table(["question_type", "n", f"recall@{k}", f"MRR@{k}"], rows, numeric={1, 2, 3})
+    misses = [q for q in report.questions if not q.hit]
+    if misses:
+        print(f"\nMissed (no expected doc in top {k}):")
+        for q in misses:
+            got = ", ".join(dict.fromkeys(r["doc_id"] for r in q.retrieved)) or "-"
+            expected = ", ".join(q.expected_doc_ids)
+            print(f"  {q.id} [{q.question_type}] expected {expected}; got {got}")
+
+
+def _print_answer_summary(report) -> None:
+    from askfauxdesk.evaluation import MAX_CONSECUTIVE_LLM_ERRORS
+
+    rows = [
+        [name, str(s["n"]), f"{s['correctness']:.3f}", f"{s['faithfulness']:.3f}", str(s["errors"])]
+        for name, s in [*report.by_type.items(), ("OVERALL", report.overall)]
+    ]
+    _print_table(
+        ["question_type", "n", "correct", "faithful", "errors"], rows, numeric={1, 2, 3, 4}
+    )
+    print(f"\nLLM calls: {report.llm_calls} new, {report.cache_hits} from cache")
+    if report.stopped_early:
+        print(
+            f"Stopped early after {MAX_CONSECUTIVE_LLM_ERRORS} LLM errors in a row "
+            "(rate limit?). Re-run later: finished questions come from the cache."
+        )
+    failures = [r for r in report.questions if r.correct != 1 or r.faithful != 1]
+    if failures:
+        print("\nNot fully correct and faithful:")
+        for r in failures:
+            scores = "error" if r.correct is None else f"c={r.correct} f={r.faithful}"
+            print(f"  {r.id} [{r.question_type}] {scores}: {r.reason}")
+
+
+def run_evaluation(
+    eval_set: str,
+    k: int,
+    results_dir: str,
+    *,
+    retrieval_eval: bool = True,
+    answer_eval: bool = True,
+    cache_path: str | None = None,
+    limit: int | None = None,
+    tag: str | None = None,
+) -> int:
+    """Run the retrieval and/or answer evaluation; with both, also write REPORT.md."""
+    import psycopg
+
+    from askfauxdesk import embeddings, evaluation, retrieval, store
+
+    try:
+        questions = evaluation.load_eval_set(eval_set)[:limit]
+    except (OSError, ValueError, KeyError) as err:
+        print(f"error: could not read eval set {eval_set}: {err}", file=sys.stderr)
+        return 1
+    llms = None
+    if answer_eval:
+        llms = _make_eval_llms(cache_path)  # before the slow model load: fail fast
+        if llms is None:
+            return 1
+
+    def progress(number: int, total: int, r: evaluation.AnswerResult) -> None:
+        scores = "error" if r.correct is None else f"correct={r.correct} faithful={r.faithful}"
+        print(f"  [{number:>2}/{total}] {r.id} {r.question_type:<18} {scores}", flush=True)
+
+    ret_report = ans_report = None
+    try:
+        with store.connect() as conn:
+            embedder = embeddings.SentenceTransformerEmbedder()  # loaded once for everything
+
+            def search(question: str, top_k: int) -> list:
+                return retrieval.vector_search(question, top_k, conn=conn, embedder=embedder)
+
+            config = {"eval_set": eval_set, "embedding_model": embedder.model_name}
+            if retrieval_eval:
+                ret_report = evaluation.evaluate_retrieval(questions, search, k, config)
+                _print_retrieval_summary(ret_report, k)
+                print()
+            if answer_eval:
+                generator, judge = llms
+                print(
+                    f"Answer eval: {len(questions)} questions, k={k}, "
+                    f"generator={generator.model}, judge={judge.model}, "
+                    f"cache={'off' if cache_path is None else cache_path}\n"
+                )
+                ans_report = evaluation.evaluate_answers(
+                    questions,
+                    search,
+                    generator,
+                    judge,
+                    k,
+                    config,
+                    on_result=progress,
+                    pricing=evaluation.Pricing.from_env(),
+                )
+                print()
+                _print_answer_summary(ans_report)
+    except (store.DatabaseConfigError, psycopg.Error) as err:
+        _print_db_error(err)
+        return 1
+
+    print()
+    if ret_report:
+        path = evaluation.save_report(ret_report, results_dir, tag=tag)
+        print(f"Retrieval results saved to {path}")
+    if ans_report:
+        path = evaluation.save_answer_report(ans_report, results_dir, tag=tag)
+        print(f"Answer results saved to {path}")
+    if ret_report and ans_report:
+        markdown = evaluation.build_markdown_report(ret_report, ans_report, tag=tag)
+        for path in evaluation.write_markdown_report(markdown, results_dir, tag=tag):
+            print(f"Report written to {path}")
+    return 0
+
+
 # --------------------------------------------------------------------------- entry point
+
+
+def _tag(value: str) -> str:
+    """argparse type for --tag: letters, digits, '-' and '_' only (it goes in file names)."""
+    import re
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", value):
+        raise argparse.ArgumentTypeError("use 1-40 letters, digits, '-' or '_'")
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -462,7 +618,76 @@ def main(argv: list[str] | None = None) -> int:
         "--show-context", action="store_true", help="also list the chunks given to the LLM"
     )
 
+    from askfauxdesk.evaluation import DEFAULT_RESULTS_DIR, eval_set_path_from_env
+
+    eval_cmd = commands.add_parser(
+        "eval-retrieval",
+        help="score retrieval on the eval set (recall@k, MRR@k); no LLM calls",
+    )
+    eval_cmd.add_argument(
+        "--eval-set",
+        default=eval_set_path_from_env(),
+        help="path to eval_set.json (env: EVAL_SET_PATH)",
+    )
+    eval_cmd.add_argument("-k", type=int, default=5, help="top-k chunks to check (default 5)")
+    eval_cmd.add_argument(
+        "--results-dir", default=DEFAULT_RESULTS_DIR, help="where to save the JSON results"
+    )
+
+    from askfauxdesk.evaluation import DEFAULT_LLM_CACHE
+
+    answers_cmd = commands.add_parser(
+        "eval-answers",
+        help="run the full pipeline per question and score answers with an LLM judge",
+    )
+    answers_cmd.add_argument(
+        "--eval-set",
+        default=eval_set_path_from_env(),
+        help="path to eval_set.json (env: EVAL_SET_PATH)",
+    )
+    answers_cmd.add_argument("-k", type=int, default=5, help="chunks given as context (default 5)")
+    answers_cmd.add_argument(
+        "--results-dir", default=DEFAULT_RESULTS_DIR, help="where to save the JSON results"
+    )
+    answers_cmd.add_argument(
+        "--limit", type=int, metavar="N", help="only the first N questions (quick checks)"
+    )
+    answers_cmd.add_argument(
+        "--no-cache", action="store_true", help=f"ignore and don't write {DEFAULT_LLM_CACHE}"
+    )
+
+    full_eval = commands.add_parser(
+        "eval",
+        parents=[answers_cmd],
+        add_help=False,
+        help="run both evaluations and write results/REPORT.md",
+    )
+    full_eval.add_argument(
+        "--tag",
+        type=_tag,
+        help="name for this run, e.g. baseline: saved in file names and REPORT_<tag>.md",
+    )
+
     args = parser.parse_args(argv)
+    if args.command in ("eval", "eval-answers"):
+        if args.k < 1:
+            parser.error("-k must be at least 1")
+        if args.limit is not None and args.limit < 1:
+            parser.error("--limit must be at least 1")
+        cache_path = None if args.no_cache else DEFAULT_LLM_CACHE
+        return run_evaluation(
+            args.eval_set,
+            args.k,
+            args.results_dir,
+            retrieval_eval=args.command == "eval",
+            cache_path=cache_path,
+            limit=args.limit,
+            tag=getattr(args, "tag", None),
+        )
+    if args.command == "eval-retrieval":
+        if args.k < 1:
+            parser.error("-k must be at least 1")
+        return run_evaluation(args.eval_set, args.k, args.results_dir, answer_eval=False)
     if args.command in ("search", "ask"):
         if args.k < 1:
             parser.error("-k must be at least 1")

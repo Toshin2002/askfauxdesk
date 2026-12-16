@@ -20,14 +20,16 @@ access control, grounded generation, and evaluation.
 ```
 src/askfauxdesk/
   ingest.py       parse corpus files (md/html/pdf/docx/csv) + attach metadata.json
-  cli.py          `askfauxdesk` command (inspect, chunks, migrate, index, search, ask)
+  cli.py          `askfauxdesk` command (inspect, chunks, migrate, index, search, ask, eval,
+                  eval-retrieval, eval-answers)
   chunking.py     split documents into chunks
   embeddings.py   text -> vectors
   store.py        Postgres/pgvector persistence (connect, migration runner, incremental
                   indexing keyed on content_hash)
   retrieval.py    query -> relevant chunks (vector_search; role-based filtering planned)
   generation.py   grounded prompt + thin LLMClient + [doc_id] citation parsing
-  evaluation.py   score retrieval and generation against the eval set
+  evaluation.py   score against the eval set (retrieval: recall@k, MRR@k; answers: LLM judge
+                  for correctness + faithfulness, with an on-disk LLM reply cache)
   api.py          FastAPI app
 tests/            pytest tests
 scripts/          utility scripts (db_check.py: connect + enable pgvector)
@@ -64,7 +66,10 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Index corpus into Postgres (only changed docs re-embedded) | `uv run --env-file .env askfauxdesk index` | `make ingest` |
 | Vector search (top-k chunks, no role filter yet) | `uv run --env-file .env askfauxdesk search "refund window" [-k 5]` | |
 | Answer a question with citations (calls the LLM) | `uv run --env-file .env askfauxdesk ask "What is the refund window?" [-k 5]` | |
-| Eval / serve | not implemented yet | `make eval` / `make serve` |
+| Full eval: both evals + `results/REPORT.md` (and `REPORT_<tag>.md`) | `uv run --env-file .env askfauxdesk eval --tag baseline` | `make eval TAG=baseline` |
+| Retrieval eval (recall@5, MRR@5; saves `results/retrieval_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-retrieval [-k 5]` | `make eval-retrieval` |
+| Answer eval (LLM judge; cached in `results/llm_cache.json`; saves `results/answers_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-answers [--limit N] [--no-cache]` | `make eval-answers` |
+| Serve | not implemented yet | `make serve` |
 
 Add dependencies with `uv add <pkg>` (dev-only: `uv add --dev <pkg>`). Never use `pip install`:
 it bypasses `pyproject.toml` and `uv.lock`.

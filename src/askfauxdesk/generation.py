@@ -101,6 +101,8 @@ class LLMClient:
         self.max_tokens = max_tokens
         self._groq = groq
         self._client = groq.Groq(api_key=api_key.strip())
+        # (input_tokens, output_tokens) of the most recent call; output includes reasoning.
+        self.last_usage: tuple[int | None, int | None] = (None, None)
 
     @classmethod
     def from_env(cls) -> LLMClient:
@@ -133,6 +135,11 @@ class LLMClient:
         except groq.APIStatusError as err:
             raise LLMError(f"LLM request failed ({err.status_code}): {err.message}") from err
 
+        usage = getattr(response, "usage", None)
+        self.last_usage = (
+            getattr(usage, "prompt_tokens", None),
+            getattr(usage, "completion_tokens", None),
+        )
         choice = response.choices[0]
         if choice.finish_reason == "length":
             raise LLMError("the answer was cut off at the token limit; try again")

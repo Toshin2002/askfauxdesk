@@ -1,4 +1,4 @@
-.PHONY: install lint format test check db-up db-check migrate inspect chunks ingest eval serve
+.PHONY: install lint format test check db-up db-check migrate inspect chunks ingest eval eval-retrieval eval-answers serve
 
 install:
 	uv sync
@@ -32,9 +32,17 @@ chunks:
 ingest:
 	uv run --env-file .env askfauxdesk index
 
-# Placeholders: implemented in later steps
+# Both evaluations + results/REPORT.md. Name the run: make eval TAG=baseline
+TAG ?= dev
 eval:
-	@echo "eval: not implemented yet"
+	uv run --env-file .env askfauxdesk eval --tag $(TAG)
 
+eval-retrieval:
+	uv run --env-file .env askfauxdesk eval-retrieval
+
+eval-answers:
+	uv run --env-file .env askfauxdesk eval-answers
+
+# Placeholder: implemented in a later step
 serve:
 	@echo "serve: not implemented yet"

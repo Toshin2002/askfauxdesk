@@ -7,3 +7,6 @@ dist/
 build/
 *.egg-info/
 .env
+
+# Generated evaluation outputs (askfauxdesk eval-retrieval)
+results/
