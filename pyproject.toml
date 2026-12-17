@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.15.0",
     "groq>=1.7.0",
+    "pandas>=3.1.2",
     "pdfplumber>=0.11.11",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.10",
@@ -35,6 +36,7 @@ testpaths = ["tests"]
 markers = [
     "slow: loads the embedding model (downloads ~130 MB on first run)",
     "db: needs a running Postgres (run: uv run --env-file .env pytest); skipped otherwise",
+    "llm: calls the real LLM (needs LLM_API_KEY: uv run --env-file .env pytest); skipped otherwise",
 ]
 
 [tool.ruff]

@@ -90,6 +90,24 @@ def test_citations_keep_context_doc_ids_in_order_without_duplicates() -> None:
     assert cited_doc_ids(answer, ["D09", "D06"]) == ["D09", "D06"]
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Enterprise costs $59 per agent per month【D07】.",  # seen from gpt-oss in `ask`
+        "Enterprise costs $59【 D07 】.",
+        "Enterprise costs $59【D07，D03】.",  # full-width comma
+        "Enterprise costs $59 [D07][D03]【D07】.",
+    ],
+)
+def test_citations_accept_full_width_brackets(answer: str) -> None:
+    assert cited_doc_ids(answer, ["D07", "D03"])[0] == "D07"
+
+
+def test_mismatched_or_nested_brackets_do_not_merge_citations() -> None:
+    assert cited_doc_ids("see [D07】 and 【D03]", ["D07", "D03"]) == ["D07", "D03"]
+    assert cited_doc_ids("【note [D03] here】", ["D03"]) == ["D03"]
+
+
 def test_generate_answer_returns_answer_citations_and_chunks() -> None:
     llm = FakeLLM("Annual plans can be refunded within 30 days [D09].")
 
@@ -171,3 +189,10 @@ def test_ask_without_key_fails_fast(
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     assert main(["ask", "What is the refund window?"]) == 1
     assert "LLM_API_KEY" in capsys.readouterr().err
+
+
+def test_tests_cannot_reach_the_real_llm() -> None:
+    # conftest.no_real_llm_calls blocks the Groq SDK's HTTP layer for tests not marked `llm`.
+    llm = LLMClient(provider="groq", model="openai/gpt-oss-20b", api_key="not-a-real-key")
+    with pytest.raises(AssertionError, match="real LLM request"):
+        llm.complete("system", "user")

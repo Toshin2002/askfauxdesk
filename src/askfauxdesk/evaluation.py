@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import Any
 
 from askfauxdesk.generation import ChatModel, LLMError, generate_answer, is_idk
+from askfauxdesk.rerank import RERANK_CANDIDATES, RERANK_TOP_N, Reranker, rerank
 from askfauxdesk.retrieval import SearchResult
+from askfauxdesk.router import DOCUMENT_QA, answer_by_route, route_question
 
 DEFAULT_EVAL_SET = "Context-folder/eval/eval_set.json"
 DEFAULT_RESULTS_DIR = "results"
@@ -159,13 +161,20 @@ def evaluate_retrieval(
     search: SearchFn,
     k: int = 5,
     config: dict[str, Any] | None = None,
+    reranker: Reranker | None = None,
 ) -> RetrievalReport:
-    """Run `search(question, k)` for each evaluable question and score the results."""
+    """Run `search(question, k)` for each evaluable question and score the results.
+
+    With a reranker, RERANK_CANDIDATES chunks are retrieved and reranked, and the top k
+    of the reranked list are scored (so recall@k stays comparable with no reranking).
+    """
     kept, skipped = retrieval_questions(questions)
-    per_question = [evaluate_question(q, search(q.question, k)) for q in kept]
+    per_question = [
+        evaluate_question(q, _retrieve(q.question, search, k, reranker)[0][:k]) for q in kept
+    ]
     overall, by_type = summarize(per_question)
     return RetrievalReport(
-        config={**(config or {}), "k": k},
+        config={**(config or {}), "k": k, **_rerank_config(reranker)},
         overall=overall,
         by_type=by_type,
         skipped=[q.id for q in skipped],
@@ -406,6 +415,31 @@ def parse_verdict(reply: str) -> Verdict:
 # --------------------------------------------------------------------------- run
 
 
+def _rerank_config(reranker: Reranker | None) -> dict[str, Any]:
+    if reranker is None:
+        return {"rerank": "off"}
+    return {
+        "rerank": "on",
+        "rerank_model": reranker.model_name,
+        "rerank_candidates": RERANK_CANDIDATES,
+        "rerank_top_n": RERANK_TOP_N,
+    }
+
+
+def _retrieve(
+    question: str, search: SearchFn, k: int, reranker: Reranker | None
+) -> tuple[list[SearchResult], float, float | None]:
+    """(chunks, retrieval_ms, rerank_ms). Without a reranker: k chunks, rerank_ms None."""
+    start = time.perf_counter()
+    chunks = list(search(question, RERANK_CANDIDATES if reranker else k))
+    retrieval_ms = (time.perf_counter() - start) * 1000
+    if reranker is None:
+        return chunks, retrieval_ms, None
+    start = time.perf_counter()
+    chunks = rerank(question, chunks, reranker, RERANK_TOP_N)
+    return chunks, retrieval_ms, (time.perf_counter() - start) * 1000
+
+
 @dataclass
 class AnswerResult:
     id: str
@@ -421,6 +455,10 @@ class AnswerResult:
     scored_by: str  # "rule", "judge", "rule+judge" or "error"
     # What answering cost (the judge is evaluation overhead and is kept separate).
     retrieval_ms: float = 0.0  # embed + search, measured live
+    rerank_ms: float | None = None  # cross-encoder rescoring; None when RERANK=off
+    route: str = DOCUMENT_QA  # document_qa or ticket_analytics (what actually answered)
+    route_ms: float | None = None  # router LLM call (original latency if cached); None = no router
+    route_note: str = ""  # query that ran, or why the router fell back to document_qa
     llm_ms: float | None = None  # generation call; original latency when served from cache
     gen_input_tokens: int | None = None
     gen_output_tokens: int | None = None
@@ -483,20 +521,40 @@ def evaluate_answers(
     config: dict[str, Any] | None = None,
     on_result: Callable[[int, int, AnswerResult], None] | None = None,
     pricing: Pricing | None = None,
+    reranker: Reranker | None = None,
+    router: CachedChatModel | None = None,
+    tickets_loader: Callable[[], Any] | None = None,
 ) -> AnswerReport:
-    """Retrieve, generate and judge every question (unanswerable ones included)."""
+    """Retrieve, generate and judge every question (unanswerable ones included).
+
+    With a reranker, the LLM gets the RERANK_TOP_N best of RERANK_CANDIDATES chunks.
+    With a router (and tickets_loader), ticket-analytics questions are answered by a
+    predefined query over the ticket CSV instead; the judge then sees the query result.
+    """
     pricing = pricing or Pricing()
     results: list[AnswerResult] = []
     consecutive_errors = 0
     stopped_early = False
     for number, q in enumerate(questions, start=1):
-        start = time.perf_counter()
-        chunks = list(search(q.question, k))
-        retrieval_ms = (time.perf_counter() - start) * 1000
+        route_name, route_note, route_ms, routed = DOCUMENT_QA, "", None, None
+        if router is not None and tickets_loader is not None:
+            router_before = len(router.history)
+            route = route_question(q.question, router)
+            route, routed = answer_by_route(route, tickets_loader)
+            route_name, route_note = route.route, route.note
+            if routed is not None:
+                call = ", ".join(f"{k}={v}" for k, v in route.params.items() if v)
+                route_note = f"{route.function}({call})"
+            route_calls = router.history[router_before:]
+            route_ms = round(sum(c.latency_s for c in route_calls) * 1000, 1)
+        if routed is not None:
+            chunks, retrieval_ms, rerank_ms = list(routed.chunks), 0.0, None
+        else:
+            chunks, retrieval_ms, rerank_ms = _retrieve(q.question, search, k, reranker)
         gen_before, judge_before = len(generator.history), len(judge.history)
         answer, cited = "", []
         try:
-            generated = generate_answer(q.question, chunks, generator)
+            generated = routed or generate_answer(q.question, chunks, generator)
             answer, cited = generated.answer, generated.cited_doc_ids
             correct, faithful, reason, scored_by = score_answer(q, answer, chunks, judge)
             consecutive_errors = 0
@@ -519,6 +577,10 @@ def evaluate_answers(
             reason=reason,
             scored_by=scored_by,
             retrieval_ms=round(retrieval_ms, 1),
+            rerank_ms=None if rerank_ms is None else round(rerank_ms, 1),
+            route=route_name,
+            route_ms=route_ms,
+            route_note=route_note,
             llm_ms=round(sum(c.latency_s for c in gen_calls) * 1000, 1) if gen_calls else None,
             gen_input_tokens=sum(c.input_tokens or 0 for c in gen_calls) if gen_calls else None,
             gen_output_tokens=sum(c.output_tokens or 0 for c in gen_calls) if gen_calls else None,
@@ -539,14 +601,16 @@ def evaluate_answers(
         config={
             **(config or {}),
             "k": k,
+            **_rerank_config(reranker),
+            "router_model": router.model if router is not None else None,
             "generator_model": generator.model,
             "judge_model": judge.model,
             "price_per_m_tokens": {"input": pricing.input_per_m, "output": pricing.output_per_m},
         },
         overall=_answer_scores(results),
         by_type={t: _answer_scores(group) for t, group in sorted(by_type.items())},
-        llm_calls=generator.calls + judge.calls,
-        cache_hits=generator.hits + judge.hits,
+        llm_calls=generator.calls + judge.calls + (router.calls if router else 0),
+        cache_hits=generator.hits + judge.hits + (router.hits if router else 0),
         stopped_early=stopped_early,
         questions=results,
     )
@@ -602,8 +666,13 @@ def latency_and_cost(answers: AnswerReport) -> dict[str, Any]:
     return {
         "questions_timed": len(answered),
         "median_retrieval_ms": median([a.retrieval_ms for a in answers.questions]),
+        "median_rerank_ms": median(
+            [a.rerank_ms for a in answers.questions if a.rerank_ms is not None]
+        ),
         "median_llm_ms": median([a.llm_ms for a in answered]),
-        "median_total_ms": median([a.retrieval_ms + a.llm_ms for a in answered]),
+        "median_total_ms": median(
+            [a.retrieval_ms + (a.rerank_ms or 0.0) + a.llm_ms for a in answered]
+        ),
         "median_gen_cost_usd": median([a.gen_cost_usd for a in answered]),
         "total_gen_cost_usd": sum(a.gen_cost_usd for a in answers.questions),
         "total_judge_cost_usd": sum(a.judge_cost_usd for a in answers.questions),
@@ -633,6 +702,14 @@ def build_markdown_report(
         f"# AskFauxdesk evaluation report{f' — {tag}' if tag else ''}",
         "",
         f"- **Run:** {tag or '(untagged)'}, {now:%Y-%m-%d %H:%M}",
+        f"- **Retrieval:** {retrieval.config.get('retrieval_mode', 'vector')} mode, "
+        + (
+            f"rerank on (`{retrieval.config.get('rerank_model')}`, top "
+            f"{retrieval.config.get('rerank_candidates')} → "
+            f"{retrieval.config.get('rerank_top_n')} chunks to the LLM)"
+            if retrieval.config.get("rerank") == "on"
+            else "rerank off"
+        ),
         f"- **Models:** embeddings `{retrieval.config.get('embedding_model', '?')}`, "
         f"generator `{cfg.get('generator_model', '?')}`, judge `{cfg.get('judge_model', '?')}`",
         f"- **Questions:** {len(answers.questions)} answered "
@@ -675,6 +752,28 @@ def build_markdown_report(
             f"| {a.id} | {a.question_type} | {correct} | {faithful} | {rank} | {_cell(a.reason)} |"
         )
 
+    if cfg.get("router_model"):
+        routed = [a for a in answers.questions if a.route != DOCUMENT_QA]
+        fallbacks = [a for a in answers.questions if "fallback" in a.route_note]
+        lines += [
+            "",
+            "## Router",
+            "",
+            f"Router model `{cfg['router_model']}`: {len(routed)} questions answered by a "
+            f"ticket query, {len(answers.questions) - len(routed)} by the documents "
+            f"({len(fallbacks)} after a router/query fallback).",
+            "",
+            "| id | type | route | query or note | correct | faithful |",
+            "|---|---|---|---|--:|--:|",
+        ]
+        for a in routed + fallbacks:
+            correct = "err" if a.correct is None else str(a.correct)
+            faithful = "err" if a.faithful is None else str(a.faithful)
+            lines.append(
+                f"| {a.id} | {a.question_type} | {a.route} | {_cell(a.route_note) or '–'} "
+                f"| {correct} | {faithful} |"
+            )
+
     lc = latency_and_cost(answers)
     prices = cfg.get("price_per_m_tokens", {})
     lines += [
@@ -684,6 +783,7 @@ def build_markdown_report(
         "| metric | median per question |",
         "|---|--:|",
         f"| retrieval (embed + search) | {_fmt(lc['median_retrieval_ms'], '{:,.0f} ms')} |",
+        f"| reranking | {_fmt(lc['median_rerank_ms'], '{:,.0f} ms')} |",
         f"| LLM generation | {_fmt(lc['median_llm_ms'], '{:,.0f} ms')} |",
         f"| total | {_fmt(lc['median_total_ms'], '{:,.0f} ms')} |",
         f"| generation cost | {_fmt(lc['median_gen_cost_usd'], '${:.5f}')} |",

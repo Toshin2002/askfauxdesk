@@ -1,4 +1,4 @@
-"""Tests for vector_search.
+"""Tests for retrieval: vector, keyword and hybrid (RRF) search.
 
 Database tests index a tiny corpus with a fake embedder into the temporary schema from
 the `conn` fixture (conftest.py), so no model is loaded. Run them with:
@@ -12,7 +12,16 @@ import pytest
 from fakes import MODEL, Corpus, FakeEmbedder
 
 from askfauxdesk.cli import main
-from askfauxdesk.retrieval import vector_search
+from askfauxdesk.retrieval import (
+    RetrievalConfigError,
+    SearchResult,
+    hybrid_search,
+    keyword_search,
+    reciprocal_rank_fusion,
+    retrieval_mode_from_env,
+    retrieve,
+    vector_search,
+)
 from askfauxdesk.store import index_corpus, migrate
 
 # --------------------------------------------------------------------------- no database
@@ -22,6 +31,57 @@ from askfauxdesk.store import index_corpus, migrate
 def test_rejects_empty_query_and_bad_k(query: str, k: int) -> None:
     with pytest.raises(ValueError):
         vector_search(query, k)  # validated before any connection or model load
+
+
+def hit(chunk_id: str, score: float = 0.0) -> SearchResult:
+    return SearchResult(chunk_id, chunk_id.split("#")[0], "T", [], "text", score)
+
+
+def test_rrf_scores_are_sums_of_reciprocal_ranks() -> None:
+    vector = [hit("a"), hit("b"), hit("c")]
+    keyword = [hit("c"), hit("d")]
+
+    fused = reciprocal_rank_fusion([vector, keyword], k=10, rrf_k=60)
+
+    scores = {r.chunk_id: r.score for r in fused}
+    assert scores["c"] == pytest.approx(1 / 63 + 1 / 61)  # 3rd in vector, 1st in keyword
+    assert scores["a"] == pytest.approx(1 / 61)
+    assert scores["d"] == pytest.approx(1 / 62)
+    assert [r.chunk_id for r in fused] == ["c", "a", "b", "d"]  # b and d tie: b's rank 2 wins
+
+
+def test_rrf_ignores_original_scores_and_keeps_top_k() -> None:
+    vector = [hit("a", 0.99), hit("b", 0.98)]
+    keyword = [hit("b", 0.01), hit("a", 50.0)]  # different scale; only ranks matter
+
+    fused = reciprocal_rank_fusion([vector, keyword], k=1)
+
+    assert len(fused) == 1
+    assert fused[0].chunk_id == "a"  # a and b both 1/61 + 1/62; tie, both best rank 1 → id
+
+
+def test_rrf_handles_empty_lists() -> None:
+    assert reciprocal_rank_fusion([[], []], k=5) == []
+    assert [r.chunk_id for r in reciprocal_rank_fusion([[hit("a")], []], k=5)] == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("value", "mode"), [(None, "vector"), ("", "vector"), (" Hybrid ", "hybrid")]
+)
+def test_retrieval_mode_from_env(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, mode: str
+) -> None:
+    if value is None:
+        monkeypatch.delenv("RETRIEVAL_MODE", raising=False)
+    else:
+        monkeypatch.setenv("RETRIEVAL_MODE", value)
+    assert retrieval_mode_from_env() == mode
+
+
+def test_unknown_retrieval_mode_fails_before_connecting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RETRIEVAL_MODE", "bm25")
+    with pytest.raises(RetrievalConfigError, match="vector, hybrid"):
+        retrieve("refunds", 5)  # no database needed to fail
 
 
 @pytest.mark.parametrize("args", [["search", "refunds", "-k", "0"], ["search", "  "]])
@@ -99,3 +159,64 @@ def test_results_carry_doc_id_title_and_heading_path(indexed: psycopg.Connection
     assert top.title == "API"
     assert top.heading_path == ["API", "Limits"]
     assert "100/min." in top.text
+
+
+@pytest.mark.db
+def test_tsv_column_is_filled_for_every_chunk(indexed: psycopg.Connection) -> None:
+    missing = indexed.execute("SELECT count(*) FROM chunks WHERE tsv IS NULL").fetchone()[0]
+    assert missing == 0
+
+
+@pytest.mark.db
+def test_keyword_search_matches_stemmed_words(indexed: psycopg.Connection) -> None:
+    # "refunded" and "Refunds" share the stem "refund"; "the" and "is" are stop words.
+    results = keyword_search(indexed, "Is the order refunded?", k=5)
+
+    assert [r.doc_id for r in results] == ["T1"]
+    assert results[0].score > 0
+
+
+@pytest.mark.db
+def test_keyword_search_matches_any_word_and_ranks_more_matches_first(
+    indexed: psycopg.Connection,
+) -> None:
+    results = keyword_search(indexed, "paid parental leave or refunds", k=5)
+
+    doc_ids = [r.doc_id for r in results]
+    assert set(doc_ids) == {"T1", "T3"}  # OR semantics: either document's words match
+    assert doc_ids[0] == "T3"  # parental + paid + leave beats refunds alone
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("query", ["what is it", "zebra"])
+def test_keyword_search_returns_nothing_without_matching_words(
+    indexed: psycopg.Connection, query: str
+) -> None:
+    assert keyword_search(indexed, query, k=5) == []
+
+
+@pytest.mark.db
+def test_hybrid_search_puts_a_keyword_only_match_in_the_top_k(
+    indexed: psycopg.Connection,
+) -> None:
+    # The fake embedder gives this query a vector unrelated to the refund chunk, but its
+    # words match it, so fusion lifts it to the top.
+    embedder = FakeEmbedder()
+    query = "refunds"
+    vector_only = vector_search(query, k=100, conn=indexed, embedder=embedder)
+    refund_rank = [r.doc_id for r in vector_only].index("T1") + 1
+
+    fused = hybrid_search(indexed, query, embedder.embed_query(query), k=1)
+
+    assert fused[0].doc_id == "T1"
+    assert fused[0].score == pytest.approx(1 / 61 + 1 / (60 + refund_rank))
+
+
+@pytest.mark.db
+def test_retrieve_hybrid_mode_returns_k_distinct_chunks(indexed: psycopg.Connection) -> None:
+    results = retrieve("token limits", k=3, mode="hybrid", conn=indexed, embedder=FakeEmbedder())
+
+    assert len(results) == 3
+    assert len({r.chunk_id for r in results}) == 3
+    scores = [r.score for r in results]
+    assert scores == sorted(scores, reverse=True)

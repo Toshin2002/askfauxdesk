@@ -13,6 +13,7 @@ access control, grounded generation, and evaluation.
 | Lint / test | ruff, pytest | in place |
 | Vector store | Postgres 16 + pgvector, in Docker | DB container, schema migrations, `index` command in place |
 | Embeddings | sentence-transformers, `BAAI/bge-small-en-v1.5` (384-dim) by default | in place |
+| Reranker | sentence-transformers CrossEncoder, `BAAI/bge-reranker-base`; off by default (slow on CPU: ~30 s per question on this laptop) | in place |
 | API | FastAPI | planned |
 | LLM | Groq (free tier), `openai/gpt-oss-120b` by default; `LLM_PROVIDER`/`LLM_MODEL`/`LLM_API_KEY` in `.env` | in place |
 
@@ -26,7 +27,16 @@ src/askfauxdesk/
   embeddings.py   text -> vectors
   store.py        Postgres/pgvector persistence (connect, migration runner, incremental
                   indexing keyed on content_hash)
-  retrieval.py    query -> relevant chunks (vector_search; role-based filtering planned)
+  retrieval.py    query -> relevant chunks (RETRIEVAL_MODE=vector|hybrid in .env; hybrid = vector +
+                  Postgres full-text search fused with RRF k=60; role filtering planned)
+  rerank.py       cross-encoder reranker (BAAI/bge-reranker-base): RERANK=on|off in .env;
+                  rescores the top 30 retrieved chunks, keeps 6
+  conversation.py chat history: rewrite a follow-up into a standalone question with a
+                  small LLM (REWRITE_MODEL, default openai/gpt-oss-20b) before retrieval
+  router.py       small LLM (ROUTER_MODEL, default gpt-oss-20b) routes each question to
+                  document_qa or ticket_analytics; JSON reply, allow-listed functions only
+  analytics.py    predefined pandas queries over corpus/csv/support_tickets_export.csv
+                  (count_by_error_code, list_tickets); never executes generated code
   generation.py   grounded prompt + thin LLMClient + [doc_id] citation parsing
   evaluation.py   score against the eval set (retrieval: recall@k, MRR@k; answers: LLM judge
                   for correctness + faithfulness, with an on-disk LLM reply cache)
@@ -54,7 +64,7 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Install / sync deps | `uv sync` | `make install` |
 | Test | `uv run pytest` | `make test` |
 | Test, skipping model-loading tests | `uv run pytest -m "not slow"` | |
-| Test incl. database tests (`db` marker) | `uv run --env-file .env pytest` | |
+| Test incl. database (`db`) and real-LLM (`llm`) tests (other tests are blocked from reaching Groq) | `uv run --env-file .env pytest` | |
 | Lint | `uv run ruff check .` | `make lint` |
 | Format | `uv run ruff format .` | `make format` |
 | Lint + test | | `make check` |
@@ -64,8 +74,9 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Parse corpus + print summary | `uv run askfauxdesk inspect` | `make inspect` |
 | Chunk stats / one doc's chunks | `uv run askfauxdesk chunks [--doc D07] [--chunk-size N --overlap N]` | `make chunks` |
 | Index corpus into Postgres (only changed docs re-embedded) | `uv run --env-file .env askfauxdesk index` | `make ingest` |
-| Vector search (top-k chunks, no role filter yet) | `uv run --env-file .env askfauxdesk search "refund window" [-k 5]` | |
+| Search (top-k chunks, RETRIEVAL_MODE + RERANK from .env, no role filter yet) | `uv run --env-file .env askfauxdesk search "refund window" [-k 5]` | |
 | Answer a question with citations (calls the LLM) | `uv run --env-file .env askfauxdesk ask "What is the refund window?" [-k 5]` | |
+| Follow-up question with chat history (JSON list of {role, content}) | `uv run --env-file .env askfauxdesk ask "how much does it cost?" --history chat.json` | |
 | Full eval: both evals + `results/REPORT.md` (and `REPORT_<tag>.md`) | `uv run --env-file .env askfauxdesk eval --tag baseline` | `make eval TAG=baseline` |
 | Retrieval eval (recall@5, MRR@5; saves `results/retrieval_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-retrieval [-k 5]` | `make eval-retrieval` |
 | Answer eval (LLM judge; cached in `results/llm_cache.json`; saves `results/answers_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-answers [--limit N] [--no-cache]` | `make eval-answers` |

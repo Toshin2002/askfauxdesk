@@ -84,7 +84,14 @@ DEFAULT_MODEL = "openai/gpt-oss-120b"
 class LLMClient:
     """Thin client over the provider SDK. Currently supports Groq (free tier available)."""
 
-    def __init__(self, provider: str, model: str, api_key: str, max_tokens: int = 4096) -> None:
+    def __init__(
+        self,
+        provider: str,
+        model: str,
+        api_key: str,
+        max_tokens: int = 4096,
+        reasoning_effort: str | None = None,  # low/medium/high for reasoning models
+    ) -> None:
         provider = provider.strip().lower()
         if provider not in SUPPORTED_PROVIDERS:
             supported = ", ".join(SUPPORTED_PROVIDERS)
@@ -99,6 +106,7 @@ class LLMClient:
         self.provider = provider
         self.model = model
         self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
         self._groq = groq
         self._client = groq.Groq(api_key=api_key.strip())
         # (input_tokens, output_tokens) of the most recent call; output includes reasoning.
@@ -114,6 +122,7 @@ class LLMClient:
 
     def complete(self, system: str, user: str) -> str:
         groq = self._groq
+        extra = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
         try:
             response = self._client.chat.completions.create(
                 model=self.model,
@@ -123,6 +132,7 @@ class LLMClient:
                 ],
                 # Reasoning models spend part of this budget thinking before they answer.
                 max_completion_tokens=self.max_tokens,
+                **extra,
             )
         except groq.AuthenticationError as err:
             raise LLMError("the LLM provider rejected LLM_API_KEY; check the key in .env") from err
@@ -159,7 +169,9 @@ class Answer:
     chunks: list[SearchResult] = field(default_factory=list)  # the context the model was given
 
 
-_BRACKETS = re.compile(r"\[([^\[\]]+)\]")
+# [D09] and, since gpt-oss sometimes writes them, full-width lenticular brackets 【D09】.
+_BRACKETS = re.compile(r"[\[【]([^\[\]【】]+)[\]】]")
+_SEPARATORS = re.compile(r"[,;，；、]")  # ASCII and full-width list separators
 
 
 def is_idk(answer: str) -> bool:
@@ -174,7 +186,7 @@ def is_idk(answer: str) -> bool:
 
 
 def cited_doc_ids(answer: str, allowed: Sequence[str]) -> list[str]:
-    """doc_ids cited as [D09] / [D03, D09] that were in the context, without duplicates.
+    """doc_ids cited as [D09] / [D03, D09] / 【D09】 that were in the context, no duplicates.
 
     Ids the model invents (not in `allowed`) are dropped, and so is passage numbering
     like [1], since only doc_ids are valid citations.
@@ -182,7 +194,7 @@ def cited_doc_ids(answer: str, allowed: Sequence[str]) -> list[str]:
     canonical = {doc_id.lower(): doc_id for doc_id in allowed}
     found: list[str] = []
     for group in _BRACKETS.findall(answer):
-        for token in re.split(r"[,;]", group):
+        for token in _SEPARATORS.split(group):
             doc_id = canonical.get(token.strip().lower())
             if doc_id and doc_id not in found:
                 found.append(doc_id)

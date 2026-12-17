@@ -11,6 +11,24 @@ import pytest
 from askfauxdesk.store import DatabaseConfigError, connect
 
 
+@pytest.fixture(autouse=True)
+def no_real_llm_calls(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only tests marked `llm` may send requests to the LLM provider (free tier: 100/day).
+
+    Blocks the Groq SDK's HTTP layer, so a test that forgets to fake a new LLM client
+    (e.g. one a new pipeline step builds from .env) fails loudly instead of spending quota.
+    Fakes and tests that replace the SDK client are unaffected.
+    """
+    if request.node.get_closest_marker("llm"):
+        return
+    from groq._base_client import SyncAPIClient
+
+    def refuse(self, *args, **kwargs):
+        raise AssertionError("test tried a real LLM request; fake it or mark the test `llm`")
+
+    monkeypatch.setattr(SyncAPIClient, "request", refuse)
+
+
 @pytest.fixture
 def corpus_missing_metadata(tmp_path: Path) -> tuple[Path, Path]:
     """A tiny corpus with a.md and b.md, where metadata.json lists only a.md."""

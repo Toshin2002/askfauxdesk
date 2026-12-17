@@ -258,18 +258,54 @@ def _print_db_error(err: Exception) -> None:
         print(f"error: {err}", file=sys.stderr)
 
 
-def _run_search(query: str, k: int) -> list | None:
-    """vector_search with friendly errors; None (after printing why) if it failed."""
+def _run_search(query: str, k: int, mode: str, rerank_on: bool) -> list | None:
+    """retrieve() (+ rerank) with friendly errors; None (after printing why) if it failed."""
     import psycopg
 
-    from askfauxdesk.retrieval import vector_search
+    from askfauxdesk.rerank import RERANK_CANDIDATES, CrossEncoderReranker, rerank
+    from askfauxdesk.retrieval import retrieve
     from askfauxdesk.store import DatabaseConfigError
 
     try:
-        return vector_search(query, k)
+        if not rerank_on:
+            return retrieve(query, k, mode=mode)
+        candidates = retrieve(query, max(RERANK_CANDIDATES, k), mode=mode)
+        return rerank(query, candidates, CrossEncoderReranker(), top_n=k)
     except (DatabaseConfigError, psycopg.Error) as err:
         _print_db_error(err)
     return None
+
+
+SCORE_MEANING = {"vector": "cosine similarity", "hybrid": "RRF of vector + keyword ranks"}
+RERANK_SCORE_MEANING = "cross-encoder relevance, 0-1"
+DEFAULT_K = 5  # chunks returned / given to the LLM when RERANK=off
+
+
+def _retrieval_settings() -> tuple[str, bool] | None:
+    """(RETRIEVAL_MODE, RERANK on?), or None after printing why one is invalid."""
+    from askfauxdesk.rerank import RerankConfigError, rerank_enabled_from_env
+    from askfauxdesk.retrieval import RetrievalConfigError, retrieval_mode_from_env
+
+    try:
+        return retrieval_mode_from_env(), rerank_enabled_from_env()
+    except (RetrievalConfigError, RerankConfigError) as err:
+        print(f"error: {err}", file=sys.stderr)
+        return None
+
+
+def _resolve_k(k: int | None, rerank_on: bool) -> int:
+    """-k if given; otherwise the reranker's top-n (6) with RERANK=on, else 5."""
+    from askfauxdesk.rerank import RERANK_TOP_N
+
+    if k is not None:
+        return k
+    return RERANK_TOP_N if rerank_on else DEFAULT_K
+
+
+def _describe(mode: str, rerank_on: bool) -> str:
+    if rerank_on:
+        return f"{mode} mode + rerank, score = {RERANK_SCORE_MEANING}"
+    return f"{mode} mode, score = {SCORE_MEANING[mode]}"
 
 
 def _location(result) -> str:
@@ -280,16 +316,20 @@ def _location(result) -> str:
     return " > ".join([result.title, *path])
 
 
-def search(query: str, k: int) -> int:
-    """Run a vector search and print the top-k chunks."""
-    results = _run_search(query, k)
+def search(query: str, k: int | None = None) -> int:
+    """Retrieve (RETRIEVAL_MODE, RERANK) and print the top-k chunks."""
+    settings = _retrieval_settings()
+    if settings is None:
+        return 1
+    mode, rerank_on = settings
+    results = _run_search(query, _resolve_k(k, rerank_on), mode, rerank_on)
     if results is None:
         return 1
     if not results:
         print("no chunks are indexed yet. Run: make ingest")
         return 0
 
-    print(f'Top {len(results)} for "{query}" (score = cosine similarity)\n')
+    print(f'Top {len(results)} for "{query}" ({_describe(mode, rerank_on)})\n')
     for rank, result in enumerate(results, start=1):
         print(f"{rank}. {result.score:.3f}  {result.doc_id}  {_location(result)}")
         print(f"   {_body_preview(result.text)}")
@@ -341,7 +381,17 @@ def _print_citations(cited: list[str], chunks: list) -> None:
         print(f"  [{doc_id}] {first.title}{where}  (effective {effective})")
 
 
-ASK_STAGES = ("model load", "embed", "search", "LLM")  # pipeline order, for printing
+ASK_STAGES = (
+    "rewrite",
+    "route",
+    "query",
+    "model load",
+    "embed",
+    "search",
+    "rerank model load",
+    "rerank",
+    "LLM",
+)  # pipeline order, for printing
 
 
 def _print_latency(stopwatch: Stopwatch) -> None:
@@ -356,19 +406,109 @@ def _print_latency(stopwatch: Stopwatch) -> None:
         print(f"  {name.ljust(width)}  {value.rjust(value_width)}")
 
 
-def ask(question: str, k: int, show_context: bool = False) -> int:
-    """Search + generation: print the answer, its citations and the time of each stage."""
-    import psycopg
+def ask(
+    question: str,
+    k: int | None = None,
+    show_context: bool = False,
+    history_path: str | None = None,
+) -> int:
+    """(Rewrite +) route + (query | search (+ rerank) + generation): print answer, timings.
 
-    from askfauxdesk import embeddings, generation, retrieval, store
+    With a chat history, the question is first rewritten into a standalone question by a
+    small LLM. A router then sends ticket counting/listing questions to a predefined query
+    over the ticket CSV; everything else goes through retrieval and the answer LLM.
+    """
+    from askfauxdesk import conversation, generation
 
     stopwatch = Stopwatch()
+    settings = _retrieval_settings()
+    if settings is None:
+        return 1
+    mode, rerank_on = settings
+    k = _resolve_k(k, rerank_on)
     try:
         llm = generation.LLMClient.from_env()  # first: a missing key fails before slow work
     except generation.LLMError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
 
+    history: list[conversation.Turn] = []
+    if history_path:
+        try:
+            history = conversation.load_history(history_path)
+        except conversation.HistoryError as err:
+            print(f"error: {err}", file=sys.stderr)
+            return 1
+    if history:  # no history: nothing to resolve, so no rewrite call
+        try:
+            rewriter = conversation.rewriter_from_env()
+            with stopwatch.stage("rewrite"):
+                standalone = conversation.rewrite_question(history, question, rewriter)
+        except generation.LLMError as err:
+            print(f"warning: could not rewrite the question ({err}); using it as is", flush=True)
+            standalone = question
+        print(f"Standalone question: {standalone}\n")
+        question = standalone
+
+    routed = _route(question, stopwatch)
+    if routed is not None:
+        result = routed
+    else:
+        result = _answer_from_documents(question, k, mode, rerank_on, llm, stopwatch)
+        if result is None:
+            return 1
+
+    print(result.answer)
+    print()
+    _print_citations(result.cited_doc_ids, result.chunks)
+    if show_context and routed is not None:
+        print("\nQuery result the answer was built from (no LLM call):")
+        for line in routed.chunks[0].text.splitlines()[2:]:
+            print(f"  {line}")
+    elif show_context and result.chunks:
+        print(
+            f"\nContext given to {llm.model} (top {len(result.chunks)}, "
+            f"{_describe(mode, rerank_on)}):"
+        )
+        for number, chunk in enumerate(result.chunks, start=1):
+            mark = "  <- cited" if chunk.doc_id in result.cited_doc_ids else ""
+            print(f"  [{number}] {chunk.score:.3f}  {chunk.doc_id}  {_location(chunk)}{mark}")
+    print()
+    _print_latency(stopwatch)
+    return 0
+
+
+def _route(question: str, stopwatch: Stopwatch):
+    """Ask the router; for ticket analytics, run the query and return its Answer, else None."""
+    from askfauxdesk import analytics, generation, router
+
+    try:
+        router_llm = router.router_from_env()
+    except generation.LLMError as err:
+        print(f"warning: no router ({err}); answering from the documents", flush=True)
+        return None
+    with stopwatch.stage("route"):
+        route = router.route_question(question, router_llm)
+    if route.route == router.TICKET_ANALYTICS:
+        with stopwatch.stage("query"):
+            route, routed = router.answer_by_route(route, analytics.load_tickets)
+    else:
+        routed = None
+    if routed is not None:
+        call = ", ".join(f"{k}={v}" for k, v in route.params.items() if v)
+        print(f"Route: {route.route} -> {route.function}({call})\n")
+    else:
+        print(f"Route: {route.route}" + (f" ({route.note})" if route.note else "") + "\n")
+    return routed
+
+
+def _answer_from_documents(question: str, k: int, mode: str, rerank_on: bool, llm, stopwatch):
+    """Retrieve (+ rerank) and generate; the Answer, or None after printing an error."""
+    import psycopg
+
+    from askfauxdesk import embeddings, generation, rerank, retrieval, store
+
+    n_candidates = max(rerank.RERANK_CANDIDATES, k) if rerank_on else k
     try:
         with stopwatch.stage("search"):  # connecting counts as part of the search stage
             conn = store.connect()  # before the model load, so a down database fails fast
@@ -378,39 +518,33 @@ def ask(question: str, k: int, show_context: bool = False) -> int:
             with stopwatch.stage("embed"):
                 query_vector = embedder.embed_query(question)
             with stopwatch.stage("search"):
-                chunks = retrieval.search_by_vector(conn, query_vector, k)
+                chunks = retrieval.search_embedded(conn, question, query_vector, n_candidates, mode)
+            if rerank_on:
+                with stopwatch.stage("rerank model load"):
+                    reranker = rerank.CrossEncoderReranker()
+                with stopwatch.stage("rerank"):
+                    chunks = rerank.rerank(question, chunks, reranker, top_n=k)
     except (store.DatabaseConfigError, psycopg.Error) as err:
         _print_db_error(err)
-        return 1
+        return None
 
     try:
         with stopwatch.stage("LLM"):
             result = generation.generate_answer(question, chunks, llm)
     except generation.LLMError as err:
         print(f"error: {err}", file=sys.stderr)
-        return 1
+        return None
     if not chunks:
         print("(no chunks are indexed yet. Run: make ingest)\n")
-
-    print(result.answer)
-    print()
-    _print_citations(result.cited_doc_ids, result.chunks)
-    if show_context and result.chunks:
-        print(f"\nContext given to {llm.model} (top {len(result.chunks)} by similarity):")
-        for number, chunk in enumerate(result.chunks, start=1):
-            mark = "  <- cited" if chunk.doc_id in result.cited_doc_ids else ""
-            print(f"  [{number}] {chunk.score:.3f}  {chunk.doc_id}  {_location(chunk)}{mark}")
-    print()
-    _print_latency(stopwatch)
-    return 0
+    return result
 
 
 # --------------------------------------------------------------------------- evaluation
 
 
 def _make_eval_llms(cache_path: str | None):
-    """(generator, judge) as CachedChatModels sharing one cache, or None after an error."""
-    from askfauxdesk import evaluation, generation
+    """(generator, judge, router) as CachedChatModels sharing one cache, or None on error."""
+    from askfauxdesk import evaluation, generation, router
 
     try:
         generator_llm = generation.LLMClient.from_env()
@@ -419,12 +553,15 @@ def _make_eval_llms(cache_path: str | None):
             model=os.environ.get("JUDGE_MODEL") or generator_llm.model,
             api_key=os.environ.get("LLM_API_KEY", ""),
         )
+        router_llm = router.router_from_env()
     except generation.LLMError as err:
         print(f"error: {err}", file=sys.stderr)
         return None
     cache = evaluation.LLMCache(cache_path)
-    return evaluation.CachedChatModel(generator_llm, cache), evaluation.CachedChatModel(
-        judge_llm, cache
+    return (
+        evaluation.CachedChatModel(generator_llm, cache),
+        evaluation.CachedChatModel(judge_llm, cache),
+        evaluation.CachedChatModel(router_llm, cache),
     )
 
 
@@ -483,10 +620,16 @@ def run_evaluation(
     tag: str | None = None,
 ) -> int:
     """Run the retrieval and/or answer evaluation; with both, also write REPORT.md."""
+    import functools
+
     import psycopg
 
-    from askfauxdesk import embeddings, evaluation, retrieval, store
+    from askfauxdesk import analytics, embeddings, evaluation, rerank, retrieval, store
 
+    settings = _retrieval_settings()
+    if settings is None:
+        return 1
+    mode, rerank_on = settings
     try:
         questions = evaluation.load_eval_set(eval_set)[:limit]
     except (OSError, ValueError, KeyError) as err:
@@ -500,7 +643,12 @@ def run_evaluation(
 
     def progress(number: int, total: int, r: evaluation.AnswerResult) -> None:
         scores = "error" if r.correct is None else f"correct={r.correct} faithful={r.faithful}"
-        print(f"  [{number:>2}/{total}] {r.id} {r.question_type:<18} {scores}", flush=True)
+        routed = f"  [{r.route}: {r.route_note}]" if r.route != "document_qa" else ""
+        fallback = f"  [{r.route_note}]" if "fallback" in r.route_note else ""
+        print(
+            f"  [{number:>2}/{total}] {r.id} {r.question_type:<18} {scores}{routed}{fallback}",
+            flush=True,
+        )
 
     ret_report = ans_report = None
     try:
@@ -508,18 +656,35 @@ def run_evaluation(
             embedder = embeddings.SentenceTransformerEmbedder()  # loaded once for everything
 
             def search(question: str, top_k: int) -> list:
-                return retrieval.vector_search(question, top_k, conn=conn, embedder=embedder)
+                return retrieval.retrieve(question, top_k, mode=mode, conn=conn, embedder=embedder)
 
-            config = {"eval_set": eval_set, "embedding_model": embedder.model_name}
+            config = {
+                "eval_set": eval_set,
+                "embedding_model": embedder.model_name,
+                "retrieval_mode": mode,
+            }
+            reranker = rerank.CrossEncoderReranker() if rerank_on else None  # loaded once
+            print(
+                f"Retrieval mode: {mode}, rerank: "
+                + (
+                    f"on ({reranker.model_name}, top {rerank.RERANK_CANDIDATES} -> "
+                    f"{rerank.RERANK_TOP_N})"
+                    if reranker
+                    else "off"
+                )
+                + "\n"
+            )
             if retrieval_eval:
-                ret_report = evaluation.evaluate_retrieval(questions, search, k, config)
+                ret_report = evaluation.evaluate_retrieval(
+                    questions, search, k, config, reranker=reranker
+                )
                 _print_retrieval_summary(ret_report, k)
                 print()
             if answer_eval:
-                generator, judge = llms
+                generator, judge, router_llm = llms
                 print(
                     f"Answer eval: {len(questions)} questions, k={k}, "
-                    f"generator={generator.model}, judge={judge.model}, "
+                    f"router={router_llm.model}, generator={generator.model}, judge={judge.model}, "
                     f"cache={'off' if cache_path is None else cache_path}\n"
                 )
                 ans_report = evaluation.evaluate_answers(
@@ -531,6 +696,9 @@ def run_evaluation(
                     config,
                     on_result=progress,
                     pricing=evaluation.Pricing.from_env(),
+                    reranker=reranker,
+                    router=router_llm,
+                    tickets_loader=functools.cache(analytics.load_tickets),  # read CSV once
                 )
                 print()
                 _print_answer_summary(ans_report)
@@ -607,15 +775,23 @@ def main(argv: list[str] | None = None) -> int:
         "search", help="vector search: print the chunks most similar to a query"
     )
     search_cmd.add_argument("query", help='the question, in quotes: "refund window"')
-    search_cmd.add_argument("-k", type=int, default=5, help="number of results (default 5)")
+    search_cmd.add_argument("-k", type=int, help="number of results (default 5; 6 with RERANK=on)")
 
     ask_cmd = commands.add_parser(
         "ask", help="answer a question from the documents, with [doc_id] citations (uses the LLM)"
     )
     ask_cmd.add_argument("query", help='the question, in quotes: "What is the refund window?"')
-    ask_cmd.add_argument("-k", type=int, default=5, help="chunks given as context (default 5)")
+    ask_cmd.add_argument(
+        "-k", type=int, help="chunks given as context (default 5; 6 with RERANK=on)"
+    )
     ask_cmd.add_argument(
         "--show-context", action="store_true", help="also list the chunks given to the LLM"
+    )
+    ask_cmd.add_argument(
+        "--history",
+        metavar="FILE",
+        help='earlier turns as JSON: [{"role": "user"|"assistant", "content": "..."}, ...]; '
+        "the question is rewritten into a standalone question before retrieval",
     )
 
     from askfauxdesk.evaluation import DEFAULT_RESULTS_DIR, eval_set_path_from_env
@@ -645,7 +821,13 @@ def main(argv: list[str] | None = None) -> int:
         default=eval_set_path_from_env(),
         help="path to eval_set.json (env: EVAL_SET_PATH)",
     )
-    answers_cmd.add_argument("-k", type=int, default=5, help="chunks given as context (default 5)")
+    answers_cmd.add_argument(
+        "-k",
+        type=int,
+        default=5,
+        help="chunks given as context and k of recall@k (default 5); with RERANK=on the "
+        "LLM gets the reranker's top 6 and retrieval is scored on its top k",
+    )
     answers_cmd.add_argument(
         "--results-dir", default=DEFAULT_RESULTS_DIR, help="where to save the JSON results"
     )
@@ -689,13 +871,13 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("-k must be at least 1")
         return run_evaluation(args.eval_set, args.k, args.results_dir, answer_eval=False)
     if args.command in ("search", "ask"):
-        if args.k < 1:
+        if args.k is not None and args.k < 1:
             parser.error("-k must be at least 1")
         if not args.query.strip():
             parser.error("query is empty")
         if args.command == "search":
             return search(args.query, args.k)
-        return ask(args.query, args.k, show_context=args.show_context)
+        return ask(args.query, args.k, show_context=args.show_context, history_path=args.history)
     if args.command == "migrate":
         return run_migrations()
     if args.command == "index":

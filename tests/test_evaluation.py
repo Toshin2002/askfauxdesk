@@ -84,7 +84,7 @@ def test_report_overall_and_per_type() -> None:
     assert report.overall == {"n": 3, "recall": pytest.approx(2 / 3), "mrr": pytest.approx(0.5)}
     assert report.by_type["table"] == {"n": 2, "recall": 1.0, "mrr": pytest.approx(0.75)}
     assert report.by_type["multi_doc"] == {"n": 1, "recall": 0.0, "mrr": 0.0}
-    assert report.config == {"embedding_model": "fake", "k": 5}
+    assert report.config == {"embedding_model": "fake", "k": 5, "rerank": "off"}
     miss = report.questions[2]
     assert (miss.hit, miss.first_relevant_rank, miss.reciprocal_rank) == (False, None, 0.0)
     assert [r["doc_id"] for r in miss.retrieved] == ["D01", "D02"]
