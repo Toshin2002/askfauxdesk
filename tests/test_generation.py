@@ -196,3 +196,33 @@ def test_tests_cannot_reach_the_real_llm() -> None:
     llm = LLMClient(provider="groq", model="openai/gpt-oss-20b", api_key="not-a-real-key")
     with pytest.raises(AssertionError, match="real LLM request"):
         llm.complete("system", "user")
+
+
+def test_prompt_marks_superseded_passages_with_their_replacement() -> None:
+    old = SearchResult(
+        "c1",
+        "D08",
+        "Refund Policy v1",
+        [],
+        "Refunds within 14 days.",
+        0.7,
+        effective_date=date(2024, 2, 1),
+        status="superseded",
+        superseded_by="D09",
+    )
+    new = SearchResult(
+        "c2",
+        "D09",
+        "Refund Policy v2",
+        [],
+        "Refunds within 30 days.",
+        0.7,
+        effective_date=date(2026, 3, 1),
+        status="current",
+    )
+    _, user = build_prompt("Refund window?", [old, new])
+    assert (
+        "doc_id: D08 | title: Refund Policy v1 | section: - | effective date: 2024-02-01 "
+        "| status: superseded by D09 (an older version)"
+    ) in user
+    assert "effective date: 2026-03-01\n" in user  # current passages: header unchanged

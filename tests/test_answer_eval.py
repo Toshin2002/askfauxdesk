@@ -147,7 +147,7 @@ def run(questions, generator_replies, judge_replies, tmp_path: Path):
     cache = LLMCache(tmp_path / "cache.json")
     generator = CachedChatModel(FakeLLM(*generator_replies, model="gen"), cache)
     judge = CachedChatModel(FakeLLM(*judge_replies, model="judge"), cache)
-    return evaluate_answers(questions, lambda q, k: [CHUNK], generator, judge, k=5)
+    return evaluate_answers(questions, lambda q, k, role: [CHUNK], generator, judge, k=5)
 
 
 def test_report_scores_per_type_and_rerun_uses_cache(tmp_path: Path) -> None:

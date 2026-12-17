@@ -22,15 +22,25 @@ access control, grounded generation, and evaluation.
 src/askfauxdesk/
   ingest.py       parse corpus files (md/html/pdf/docx/csv) + attach metadata.json
   cli.py          `askfauxdesk` command (inspect, chunks, migrate, index, search, ask, eval,
-                  eval-retrieval, eval-answers)
+                  eval-retrieval, eval-answers, tune-gate)
   chunking.py     split documents into chunks
   embeddings.py   text -> vectors
   store.py        Postgres/pgvector persistence (connect, migration runner, incremental
                   indexing keyed on content_hash)
   retrieval.py    query -> relevant chunks (RETRIEVAL_MODE=vector|hybrid in .env; hybrid = vector +
-                  Postgres full-text search fused with RRF k=60; role filtering planned)
+                  Postgres full-text search fused with RRF k=60; every query takes the user's
+                  role set and filters `allowed_roles && roles` in SQL before ranking;
+                  superseded docs excluded unless include_superseded; partially_outdated
+                  chunks demoted 2 places in the final ranking)
+  history.py      dates in a question -> include_superseded (date before a newer version's
+                  effective date, e.g. D09 2026-03-01 supersedes D08); no LLM
+  roles.py        the 9 user roles and expand_role() (public -> {*}; employee -> {*, employee};
+                  other roles -> {*, employee, <role>}), per Context-folder/README.md
   rerank.py       cross-encoder reranker (BAAI/bge-reranker-base): RERANK=on|off in .env;
                   rescores the top 30 retrieved chunks, keeps 6
+  gate.py         relevance gate: best reranker score < RELEVANCE_THRESHOLD -> refuse
+                  without the LLM (RERANK=on only); `tune-gate` sweeps thresholds on the
+                  eval set (no LLM) and writes the trade-off curve into REPORT.md
   conversation.py chat history: rewrite a follow-up into a standalone question with a
                   small LLM (REWRITE_MODEL, default openai/gpt-oss-20b) before retrieval
   router.py       small LLM (ROUTER_MODEL, default gpt-oss-20b) routes each question to
@@ -74,12 +84,13 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Parse corpus + print summary | `uv run askfauxdesk inspect` | `make inspect` |
 | Chunk stats / one doc's chunks | `uv run askfauxdesk chunks [--doc D07] [--chunk-size N --overlap N]` | `make chunks` |
 | Index corpus into Postgres (only changed docs re-embedded) | `uv run --env-file .env askfauxdesk index` | `make ingest` |
-| Search (top-k chunks, RETRIEVAL_MODE + RERANK from .env, no role filter yet) | `uv run --env-file .env askfauxdesk search "refund window" [-k 5]` | |
+| Search (top-k chunks the role may see; RETRIEVAL_MODE + RERANK from .env) | `uv run --env-file .env askfauxdesk search "refund window" [-k 5] [--role hr]` (default role: public) | |
 | Answer a question with citations (calls the LLM) | `uv run --env-file .env askfauxdesk ask "What is the refund window?" [-k 5]` | |
 | Follow-up question with chat history (JSON list of {role, content}) | `uv run --env-file .env askfauxdesk ask "how much does it cost?" --history chat.json` | |
 | Full eval: both evals + `results/REPORT.md` (and `REPORT_<tag>.md`) | `uv run --env-file .env askfauxdesk eval --tag baseline` | `make eval TAG=baseline` |
 | Retrieval eval (recall@5, MRR@5; saves `results/retrieval_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-retrieval [-k 5]` | `make eval-retrieval` |
 | Answer eval (LLM judge; cached in `results/llm_cache.json`; saves `results/answers_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-answers [--limit N] [--no-cache]` | `make eval-answers` |
+| Tune the relevance gate (best reranker score per eval question, threshold sweep; no LLM calls, ~30 s/question; saves `results/gate_<timestamp>.json`, updates `results/REPORT.md`) | `uv run --env-file .env askfauxdesk tune-gate` | |
 | Serve | not implemented yet | `make serve` |
 
 Add dependencies with `uv add <pkg>` (dev-only: `uv add --dev <pkg>`). Never use `pip install`:

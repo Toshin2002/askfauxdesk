@@ -21,6 +21,7 @@ from askfauxdesk.evaluation import (
 )
 from askfauxdesk.generation import LLMError
 from askfauxdesk.retrieval import SearchResult
+from askfauxdesk.roles import expand_role
 from askfauxdesk.router import (
     DOCUMENT_QA,
     TICKET_ANALYTICS,
@@ -31,6 +32,8 @@ from askfauxdesk.router import (
     route_question,
     router_from_env,
 )
+
+SUPPORT = expand_role("support")
 
 
 def load() -> object:
@@ -100,7 +103,7 @@ def test_router_falls_back_to_document_qa(reply) -> None:
 
 
 def test_analytics_route_answers_from_the_csv_without_an_llm() -> None:
-    route, answer = answer_by_route(parse_route(ANALYTICS_REPLY), load)
+    route, answer = answer_by_route(parse_route(ANALYTICS_REPLY), load, SUPPORT)
 
     assert route.route == TICKET_ANALYTICS
     assert answer is not None
@@ -112,16 +115,31 @@ def test_document_route_does_not_load_the_csv() -> None:
     def must_not_load():
         raise AssertionError("CSV loaded for a document question")
 
-    route, answer = answer_by_route(Route(DOCUMENT_QA), must_not_load)
+    route, answer = answer_by_route(Route(DOCUMENT_QA), must_not_load, SUPPORT)
     assert (route.route, answer) == (DOCUMENT_QA, None)
 
 
 def test_invalid_query_params_fall_back_to_document_qa() -> None:
     bad = Route(TICKET_ANALYTICS, "list_tickets", {"priority": "P9"})
-    route, answer = answer_by_route(bad, load)
+    route, answer = answer_by_route(bad, load, SUPPORT)
     assert answer is None
     assert route.route == DOCUMENT_QA
     assert "analytics fallback: priority must be" in route.note
+
+
+@pytest.mark.parametrize("role", ["public", "employee", "sales", "hr"])
+def test_ticket_queries_are_refused_for_roles_without_access(role: str) -> None:
+    # D16 (the ticket export) allows support and engineering only.
+    route, answer = answer_by_route(parse_route(ANALYTICS_REPLY), load, expand_role(role))
+    assert answer is None
+    assert route.route == DOCUMENT_QA
+    assert route.note == "analytics fallback: not allowed for this role"
+
+
+@pytest.mark.parametrize("role", ["support", "engineering"])
+def test_ticket_queries_run_for_allowed_roles(role: str) -> None:
+    _, answer = answer_by_route(parse_route(ANALYTICS_REPLY), load, expand_role(role))
+    assert answer is not None
 
 
 def test_router_model_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -133,8 +151,17 @@ def test_router_model_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # --------------------------------------------------------------------------- evaluation
 
-AGGREGATION = EvalQuestion("Q38", "How many tickets mention E-4290?", "aggregation", ("D16",), "8")
-LOOKUP = EvalQuestion("Q01", "What is the refund window?", "simple_lookup", ("D09",), "30 days")
+AGGREGATION = EvalQuestion(
+    "Q38",
+    "How many tickets mention E-4290?",
+    "aggregation",
+    ("D16",),
+    asking_role="support",
+    expected_answer="8",
+)
+LOOKUP = EvalQuestion(
+    "Q01", "What is the refund window?", "simple_lookup", ("D09",), expected_answer="30 days"
+)
 CHUNK = SearchResult("c1", "D09", "Refund Policy", [], "Refunds within 30 days.", 0.7)
 
 
@@ -156,7 +183,7 @@ def test_answer_eval_routes_aggregation_questions_to_the_query(tmp_path: Path) -
     router = CachedChatModel(RoutingFake(), cache)
     searched: list[str] = []
 
-    def search(question: str, k: int) -> list[SearchResult]:
+    def search(question: str, k: int, role: str) -> list[SearchResult]:
         searched.append(question)
         return [CHUNK]
 

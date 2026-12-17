@@ -73,7 +73,7 @@ def test_report_overall_and_per_type() -> None:
     }
     calls = []
 
-    def fake_search(text: str, k: int) -> list[SearchResult]:
+    def fake_search(text: str, k: int, role: str) -> list[SearchResult]:
         calls.append((text, k))
         return [result(d, i) for i, d in enumerate(ranked[text][:k])]
 
@@ -92,7 +92,7 @@ def test_report_overall_and_per_type() -> None:
 
 def test_save_report_writes_timestamped_json(tmp_path: Path) -> None:
     report = evaluate_retrieval(
-        [question("Q1", "table", ("D07",))], lambda text, k: [result("D07", 0)], k=5
+        [question("Q1", "table", ("D07",))], lambda text, k, role: [result("D07", 0)], k=5
     )
     path = save_report(report, tmp_path / "results", now=datetime(2026, 12, 17, 9, 30, 5))
 

@@ -12,9 +12,17 @@ from contextlib import contextmanager
 
 from askfauxdesk.chunking import Chunk, ChunkConfig, chunk_documents
 from askfauxdesk.ingest import MissingMetadataError, ParsedDocument, load_corpus
+from askfauxdesk.roles import DEFAULT_ROLE, ROLES
 
 DEFAULT_CORPUS_DIR = "Context-folder/corpus"
 DEFAULT_METADATA_PATH = "Context-folder/metadata.json"
+# --role for search / ask: which documents the user may see (default: least privilege).
+ROLE_ARGUMENT = {
+    "metavar": "ROLE",
+    "default": DEFAULT_ROLE,
+    "choices": ROLES,
+    "help": f"user role, one of: {', '.join(ROLES)} (default {DEFAULT_ROLE})",
+}
 SMALL_CHUNK_TOKENS = 30  # chunks below this are flagged: often too little text to match well
 
 
@@ -258,7 +266,7 @@ def _print_db_error(err: Exception) -> None:
         print(f"error: {err}", file=sys.stderr)
 
 
-def _run_search(query: str, k: int, mode: str, rerank_on: bool) -> list | None:
+def _run_search(query: str, k: int, mode: str, rerank_on: bool, role: str) -> list | None:
     """retrieve() (+ rerank) with friendly errors; None (after printing why) if it failed."""
     import psycopg
 
@@ -268,12 +276,32 @@ def _run_search(query: str, k: int, mode: str, rerank_on: bool) -> list | None:
 
     try:
         if not rerank_on:
-            return retrieve(query, k, mode=mode)
-        candidates = retrieve(query, max(RERANK_CANDIDATES, k), mode=mode)
+            return retrieve(query, k, role=role, mode=mode)
+        candidates = retrieve(query, max(RERANK_CANDIDATES, k), role=role, mode=mode)
         return rerank(query, candidates, CrossEncoderReranker(), top_n=k)
     except (DatabaseConfigError, psycopg.Error) as err:
         _print_db_error(err)
     return None
+
+
+def _status(result) -> str:
+    """'  [superseded by D09, effective 2024-02-01]' for non-current chunks, else ''."""
+    status = getattr(result, "status", None)
+    if status in (None, "current"):
+        return ""
+    label = (
+        f"superseded by {result.superseded_by}"
+        if (status == "superseded" and result.superseded_by)
+        else status
+    )
+    effective = f", effective {result.effective_date}" if result.effective_date else ""
+    return f"  [{label}{effective}]"
+
+
+def _role_line(role: str) -> str:
+    from askfauxdesk.roles import expand_role
+
+    return f"Role: {role} (sees documents allowed for: {', '.join(expand_role(role))})"
 
 
 SCORE_MEANING = {"vector": "cosine similarity", "hybrid": "RRF of vector + keyword ranks"}
@@ -316,22 +344,23 @@ def _location(result) -> str:
     return " > ".join([result.title, *path])
 
 
-def search(query: str, k: int | None = None) -> int:
+def search(query: str, k: int | None = None, role: str = DEFAULT_ROLE) -> int:
     """Retrieve (RETRIEVAL_MODE, RERANK) and print the top-k chunks."""
     settings = _retrieval_settings()
     if settings is None:
         return 1
     mode, rerank_on = settings
-    results = _run_search(query, _resolve_k(k, rerank_on), mode, rerank_on)
+    results = _run_search(query, _resolve_k(k, rerank_on), mode, rerank_on, role)
     if results is None:
         return 1
     if not results:
         print("no chunks are indexed yet. Run: make ingest")
         return 0
 
-    print(f'Top {len(results)} for "{query}" ({_describe(mode, rerank_on)})\n')
+    print(f'Top {len(results)} for "{query}" ({_describe(mode, rerank_on)})')
+    print(f"{_role_line(role)}\n")
     for rank, result in enumerate(results, start=1):
-        print(f"{rank}. {result.score:.3f}  {result.doc_id}  {_location(result)}")
+        print(f"{rank}. {result.score:.3f}  {result.doc_id}  {_location(result)}{_status(result)}")
         print(f"   {_body_preview(result.text)}")
         print()
     return 0
@@ -411,8 +440,12 @@ def ask(
     k: int | None = None,
     show_context: bool = False,
     history_path: str | None = None,
+    role: str = DEFAULT_ROLE,
 ) -> int:
     """(Rewrite +) route + (query | search (+ rerank) + generation): print answer, timings.
+
+    Everything is limited to what `role` may see: retrieval filters chunks in SQL, and the
+    ticket query runs only for roles allowed on the ticket export.
 
     With a chat history, the question is first rewritten into a standalone question by a
     small LLM. A router then sends ticket counting/listing questions to a predefined query
@@ -426,6 +459,15 @@ def ask(
         return 1
     mode, rerank_on = settings
     k = _resolve_k(k, rerank_on)
+    from askfauxdesk import gate
+
+    try:
+        threshold = gate.threshold_from_env() if rerank_on else None
+    except gate.GateConfigError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    if not rerank_on and os.environ.get("RELEVANCE_THRESHOLD", "").strip():
+        print("note: RELEVANCE_THRESHOLD is ignored with RERANK=off (no reranker scores)\n")
     try:
         llm = generation.LLMClient.from_env()  # first: a missing key fails before slow work
     except generation.LLMError as err:
@@ -450,11 +492,17 @@ def ask(
         print(f"Standalone question: {standalone}\n")
         question = standalone
 
-    routed = _route(question, stopwatch)
+    from askfauxdesk.roles import expand_role
+
+    roles = expand_role(role)
+    print(f"{_role_line(role)}\n")
+    routed = _route(question, stopwatch, roles)
     if routed is not None:
         result = routed
     else:
-        result = _answer_from_documents(question, k, mode, rerank_on, llm, stopwatch)
+        result = _answer_from_documents(
+            question, k, mode, rerank_on, roles, llm, stopwatch, threshold
+        )
         if result is None:
             return 1
 
@@ -472,13 +520,16 @@ def ask(
         )
         for number, chunk in enumerate(result.chunks, start=1):
             mark = "  <- cited" if chunk.doc_id in result.cited_doc_ids else ""
-            print(f"  [{number}] {chunk.score:.3f}  {chunk.doc_id}  {_location(chunk)}{mark}")
+            print(
+                f"  [{number}] {chunk.score:.3f}  {chunk.doc_id}  {_location(chunk)}"
+                f"{_status(chunk)}{mark}"
+            )
     print()
     _print_latency(stopwatch)
     return 0
 
 
-def _route(question: str, stopwatch: Stopwatch):
+def _route(question: str, stopwatch: Stopwatch, roles: list[str]):
     """Ask the router; for ticket analytics, run the query and return its Answer, else None."""
     from askfauxdesk import analytics, generation, router
 
@@ -491,7 +542,7 @@ def _route(question: str, stopwatch: Stopwatch):
         route = router.route_question(question, router_llm)
     if route.route == router.TICKET_ANALYTICS:
         with stopwatch.stage("query"):
-            route, routed = router.answer_by_route(route, analytics.load_tickets)
+            route, routed = router.answer_by_route(route, analytics.load_tickets, roles)
     else:
         routed = None
     if routed is not None:
@@ -502,23 +553,48 @@ def _route(question: str, stopwatch: Stopwatch):
     return routed
 
 
-def _answer_from_documents(question: str, k: int, mode: str, rerank_on: bool, llm, stopwatch):
-    """Retrieve (+ rerank) and generate; the Answer, or None after printing an error."""
+def _answer_from_documents(
+    question: str,
+    k: int,
+    mode: str,
+    rerank_on: bool,
+    roles: list[str],
+    llm,
+    stopwatch,
+    threshold: float | None = None,
+):
+    """Retrieve (+ rerank) and generate; the Answer, or None after printing an error.
+
+    With a relevance threshold (RERANK=on only), a best reranker score below it skips the
+    LLM and returns the refusal.
+    """
     import psycopg
 
-    from askfauxdesk import embeddings, generation, rerank, retrieval, store
+    from askfauxdesk import embeddings, gate, generation, history, rerank, retrieval, store
 
     n_candidates = max(rerank.RERANK_CANDIDATES, k) if rerank_on else k
     try:
         with stopwatch.stage("search"):  # connecting counts as part of the search stage
             conn = store.connect()  # before the model load, so a down database fails fast
         with conn:
+            with stopwatch.stage("search"):
+                decision = history.decide(question, history.load_supersessions(conn))
+            if decision.include_superseded:
+                print(f"History: {decision.reason}\n")
             with stopwatch.stage("model load"):
                 embedder = embeddings.SentenceTransformerEmbedder()
             with stopwatch.stage("embed"):
                 query_vector = embedder.embed_query(question)
             with stopwatch.stage("search"):
-                chunks = retrieval.search_embedded(conn, question, query_vector, n_candidates, mode)
+                chunks = retrieval.search_embedded(
+                    conn,
+                    question,
+                    query_vector,
+                    n_candidates,
+                    mode,
+                    roles,
+                    decision.include_superseded,
+                )
             if rerank_on:
                 with stopwatch.stage("rerank model load"):
                     reranker = rerank.CrossEncoderReranker()
@@ -528,6 +604,13 @@ def _answer_from_documents(question: str, k: int, mode: str, rerank_on: bool, ll
         _print_db_error(err)
         return None
 
+    if threshold is not None:
+        top = gate.best_score(chunks)
+        shown = "no chunks" if top is None else f"best reranker score {top:.3f}"
+        if gate.should_refuse(chunks, threshold):
+            print(f"Relevance gate: {shown} < threshold {threshold:.3f}; LLM skipped\n")
+            return generation.Answer(gate.REFUSAL, [], chunks)
+        print(f"Relevance gate: {shown} >= threshold {threshold:.3f}; passed\n")
     try:
         with stopwatch.stage("LLM"):
             result = generation.generate_answer(question, chunks, llm)
@@ -655,8 +738,10 @@ def run_evaluation(
         with store.connect() as conn:
             embedder = embeddings.SentenceTransformerEmbedder()  # loaded once for everything
 
-            def search(question: str, top_k: int) -> list:
-                return retrieval.retrieve(question, top_k, mode=mode, conn=conn, embedder=embedder)
+            def search(question: str, top_k: int, role: str) -> list:
+                return retrieval.retrieve(
+                    question, top_k, role=role, mode=mode, conn=conn, embedder=embedder
+                )
 
             config = {
                 "eval_set": eval_set,
@@ -714,9 +799,106 @@ def run_evaluation(
         path = evaluation.save_answer_report(ans_report, results_dir, tag=tag)
         print(f"Answer results saved to {path}")
     if ret_report and ans_report:
+        from askfauxdesk import gate
+
         markdown = evaluation.build_markdown_report(ret_report, ans_report, tag=tag)
+        latest_gate = gate.load_latest_report(results_dir)  # keep the tune-gate section
+        if latest_gate is not None:
+            markdown = gate.upsert_section(markdown, gate.markdown_section(latest_gate))
         for path in evaluation.write_markdown_report(markdown, results_dir, tag=tag):
             print(f"Report written to {path}")
+    return 0
+
+
+# --------------------------------------------------------------------------- relevance gate
+
+
+def tune_gate(eval_set: str, results_dir: str) -> int:
+    """Best reranker score per eval question -> threshold sweep -> JSON + REPORT.md section.
+
+    No LLM calls: retrieval + the cross-encoder only (always loaded here, whatever RERANK
+    says). Each question is searched as its asking_role, like the evals.
+    """
+    from datetime import datetime
+    from pathlib import Path
+
+    import psycopg
+
+    from askfauxdesk import embeddings, evaluation, gate, rerank, retrieval, store
+
+    settings = _retrieval_settings()
+    if settings is None:
+        return 1
+    mode, _ = settings
+    try:
+        questions = evaluation.load_eval_set(eval_set)
+    except (OSError, ValueError, KeyError) as err:
+        print(f"error: could not read eval set {eval_set}: {err}", file=sys.stderr)
+        return 1
+    questions = [q for q in questions if q.question_type not in gate.EXCLUDED_TYPES]
+
+    scores: list[gate.GateScore] = []
+    try:
+        with store.connect() as conn:
+            embedder = embeddings.SentenceTransformerEmbedder()
+            reranker = rerank.CrossEncoderReranker()
+            print(
+                f"Scoring {len(questions)} questions ({mode} retrieval, top "
+                f"{rerank.RERANK_CANDIDATES} reranked by {reranker.model_name}; no LLM calls)\n",
+                flush=True,
+            )
+            for number, q in enumerate(questions, start=1):
+                chunks = retrieval.retrieve(
+                    q.question,
+                    rerank.RERANK_CANDIDATES,
+                    role=evaluation.question_role(q),
+                    mode=mode,
+                    conn=conn,
+                    embedder=embedder,
+                )
+                values = reranker.score(q.question, [c.text for c in chunks])
+                best = max(range(len(values)), key=values.__getitem__, default=None)
+                score = gate.GateScore(
+                    id=q.id,
+                    question_type=q.question_type,
+                    question=q.question,
+                    top_score=0.0 if best is None else values[best],
+                    top_doc_id=None if best is None else chunks[best].doc_id,
+                    should_refuse=q.question_type in gate.SHOULD_REFUSE_TYPES,
+                )
+                scores.append(score)
+                print(
+                    f"  [{number:>2}/{len(questions)}] {q.id} {q.question_type:<18} "
+                    f"best {score.top_score:.4f} ({score.top_doc_id or '-'})",
+                    flush=True,
+                )
+    except (store.DatabaseConfigError, psycopg.Error) as err:
+        _print_db_error(err)
+        return 1
+
+    now = datetime.now()
+    report = gate.build_report(
+        scores,
+        {
+            "eval_set": eval_set,
+            "retrieval_mode": mode,
+            "embedding_model": embedder.model_name,
+            "rerank_model": reranker.model_name,
+            "rerank_candidates": rerank.RERANK_CANDIDATES,
+            "tuned_at": f"{now:%Y-%m-%d %H:%M}",
+        },
+    )
+    print()
+    print(f"Recommended RELEVANCE_THRESHOLD: {report.chosen}")
+    print(f"  {report.note}")
+    json_path = gate.save_report(report, results_dir, now)
+    report_path = Path(results_dir) / "REPORT.md"
+    existing = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
+    report_path.write_text(
+        gate.upsert_section(existing, gate.markdown_section(report)), encoding="utf-8"
+    )
+    print(f"\nScores and sweep saved to {json_path}")
+    print(f"Trade-off curve written to {report_path} ({gate.SECTION_TITLE[3:]} section)")
     return 0
 
 
@@ -776,6 +958,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     search_cmd.add_argument("query", help='the question, in quotes: "refund window"')
     search_cmd.add_argument("-k", type=int, help="number of results (default 5; 6 with RERANK=on)")
+    search_cmd.add_argument("--role", **ROLE_ARGUMENT)
 
     ask_cmd = commands.add_parser(
         "ask", help="answer a question from the documents, with [doc_id] citations (uses the LLM)"
@@ -787,6 +970,7 @@ def main(argv: list[str] | None = None) -> int:
     ask_cmd.add_argument(
         "--show-context", action="store_true", help="also list the chunks given to the LLM"
     )
+    ask_cmd.add_argument("--role", **ROLE_ARGUMENT)
     ask_cmd.add_argument(
         "--history",
         metavar="FILE",
@@ -850,7 +1034,23 @@ def main(argv: list[str] | None = None) -> int:
         help="name for this run, e.g. baseline: saved in file names and REPORT_<tag>.md",
     )
 
+    gate_cmd = commands.add_parser(
+        "tune-gate",
+        help="score each eval question's best reranker chunk and pick RELEVANCE_THRESHOLD "
+        "(no LLM calls; ~30 s per question on CPU)",
+    )
+    gate_cmd.add_argument(
+        "--eval-set",
+        default=eval_set_path_from_env(),
+        help="path to eval_set.json (env: EVAL_SET_PATH)",
+    )
+    gate_cmd.add_argument(
+        "--results-dir", default=DEFAULT_RESULTS_DIR, help="where to save JSON and REPORT.md"
+    )
+
     args = parser.parse_args(argv)
+    if args.command == "tune-gate":
+        return tune_gate(args.eval_set, args.results_dir)
     if args.command in ("eval", "eval-answers"):
         if args.k < 1:
             parser.error("-k must be at least 1")
@@ -876,8 +1076,14 @@ def main(argv: list[str] | None = None) -> int:
         if not args.query.strip():
             parser.error("query is empty")
         if args.command == "search":
-            return search(args.query, args.k)
-        return ask(args.query, args.k, show_context=args.show_context, history_path=args.history)
+            return search(args.query, args.k, role=args.role)
+        return ask(
+            args.query,
+            args.k,
+            show_context=args.show_context,
+            history_path=args.history,
+            role=args.role,
+        )
     if args.command == "migrate":
         return run_migrations()
     if args.command == "index":

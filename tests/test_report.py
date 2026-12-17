@@ -118,7 +118,7 @@ def run_both(tmp_path: Path, judge_reply: str) -> tuple[RetrievalReport, AnswerR
     generator = CachedChatModel(UsageLLM("30 days [D09].", (1000, 200), "gen"), cache)
     judge = CachedChatModel(UsageLLM(judge_reply, (2000, 100), "judge"), cache)
 
-    def search(question: str, k: int) -> list[SearchResult]:
+    def search(question: str, k: int, role: str) -> list[SearchResult]:
         return [CHUNK]
 
     retrieval = evaluate_retrieval(QUESTIONS, search, k=5, config={"embedding_model": "emb"})
@@ -219,7 +219,7 @@ def test_tagged_files(tmp_path: Path) -> None:
 def test_idk_answer_has_cost_zero_when_no_context(tmp_path: Path) -> None:
     generator = CachedChatModel(UsageLLM("unused"), LLMCache(None))
     judge = CachedChatModel(UsageLLM("unused"), LLMCache(None))
-    report = evaluate_answers(QUESTIONS[2:], lambda q, k: [], generator, judge)
+    report = evaluate_answers(QUESTIONS[2:], lambda q, k, role: [], generator, judge)
     only = report.questions[0]
     assert only.answer == IDK_ANSWER and only.correct == 1
     assert only.llm_ms is None and only.gen_cost_usd == 0.0

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from askfauxdesk import embeddings, generation, rerank, retrieval, router, store
+from askfauxdesk import embeddings, generation, history, rerank, retrieval, router, store
 from askfauxdesk.cli import main
 from askfauxdesk.evaluation import (
     CachedChatModel,
@@ -92,10 +92,12 @@ def test_unknown_rerank_setting_is_rejected(monkeypatch: pytest.MonkeyPatch) -> 
 # --------------------------------------------------------------------------- evaluation
 
 
-QUESTION = EvalQuestion("Q01", "refund window?", "simple_lookup", ("D09",), "30 days")
+QUESTION = EvalQuestion(
+    "Q01", "refund window?", "simple_lookup", ("D09",), expected_answer="30 days"
+)
 
 
-def search_candidates(question: str, k: int) -> list[SearchResult]:
+def search_candidates(question: str, k: int, role: str) -> list[SearchResult]:
     return CANDIDATES[:k]
 
 
@@ -181,12 +183,13 @@ def rerank_pipeline(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """`ask` with fakes and RERANK=on; returns the k each search was called with."""
     asked_k: list[int] = []
 
-    def fake_search(conn, query, vector, k, mode):
+    def fake_search(conn, query, vector, k, mode, roles, include_superseded=False):
         asked_k.append(k)
         return CANDIDATES[:k]
 
     monkeypatch.setenv("RERANK", "on")
     monkeypatch.delenv("RETRIEVAL_MODE", raising=False)
+    monkeypatch.delenv("RELEVANCE_THRESHOLD", raising=False)  # gate off
     monkeypatch.setattr(
         generation.LLMClient,
         "from_env",
@@ -196,6 +199,7 @@ def rerank_pipeline(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     monkeypatch.setattr(store, "connect", lambda: FakeConnection())
     monkeypatch.setattr(retrieval, "search_embedded", fake_search)
     monkeypatch.setattr(rerank, "CrossEncoderReranker", FakeReranker)
+    monkeypatch.setattr(history, "load_supersessions", lambda conn: [])
     monkeypatch.setattr(
         router, "router_from_env", lambda: FakeLLM("router", '{"route": "document_qa"}')
     )

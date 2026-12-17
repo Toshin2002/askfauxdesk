@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from fakes import FakeEmbedder
 
-from askfauxdesk import conversation, embeddings, generation, retrieval, router, store
+from askfauxdesk import conversation, embeddings, generation, history, retrieval, router, store
 from askfauxdesk.cli import Stopwatch, main
 from askfauxdesk.retrieval import SearchResult
 
@@ -62,9 +62,15 @@ def fake_pipeline(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(generation.LLMClient, "from_env", classmethod(lambda cls: llm))
     monkeypatch.setattr(embeddings, "SentenceTransformerEmbedder", FakeEmbedder)
     monkeypatch.setattr(store, "connect", lambda: FakeConnection())
-    monkeypatch.setattr(retrieval, "search_by_vector", lambda conn, vector, k: CHUNKS[:k])
+    monkeypatch.setattr(
+        retrieval,
+        "search_by_vector",
+        lambda conn, vector, k, roles, include_superseded=False: CHUNKS[:k],
+    )
     monkeypatch.delenv("RETRIEVAL_MODE", raising=False)  # vector, whatever .env says
     monkeypatch.delenv("RERANK", raising=False)  # off
+    monkeypatch.delenv("RELEVANCE_THRESHOLD", raising=False)  # gate off
+    monkeypatch.setattr(history, "load_supersessions", lambda conn: [])
     monkeypatch.setattr(router, "router_from_env", lambda: FakeLLM('{"route": "document_qa"}'))
     return llm
 
@@ -104,7 +110,11 @@ def test_ask_hybrid_mode_fuses_vector_and_keyword_results(
     fake_pipeline: FakeLLM, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("RETRIEVAL_MODE", "hybrid")
-    monkeypatch.setattr(retrieval, "keyword_search", lambda conn, query, k: CHUNKS[::-1][:k])
+    monkeypatch.setattr(
+        retrieval,
+        "keyword_search",
+        lambda conn, query, k, roles, include_superseded=False: CHUNKS[::-1][:k],
+    )
     assert main(["ask", "refunds?", "--show-context", "-k", "1"]) == 0
     assert "hybrid mode, score = RRF" in capsys.readouterr().out
 
@@ -115,6 +125,30 @@ def test_ask_rejects_unknown_retrieval_mode(
     monkeypatch.setenv("RETRIEVAL_MODE", "bm25")
     assert main(["ask", "refunds?"]) == 1
     assert "RETRIEVAL_MODE='bm25' is not supported" in capsys.readouterr().err
+
+
+def test_ask_searches_with_the_expanded_role(
+    fake_pipeline: FakeLLM, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_search(conn, query, vector, k, mode, roles, include_superseded=False):
+        seen.append(roles)
+        return CHUNKS[:k]
+
+    monkeypatch.setattr(retrieval, "search_embedded", fake_search)
+    assert main(["ask", "refunds?", "--role", "hr"]) == 0
+    assert seen == [["*", "employee", "hr"]]
+    assert "Role: hr (sees documents allowed for: *, employee, hr)" in capsys.readouterr().out
+
+    assert main(["ask", "refunds?"]) == 0  # no --role: least privilege
+    assert seen[-1] == ["*"]
+
+
+def test_ask_rejects_unknown_role(fake_pipeline: FakeLLM) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["ask", "refunds?", "--role", "admin"])
+    assert exit_info.value.code == 2
 
 
 class FakeRewriter:
@@ -148,7 +182,7 @@ def chat(fake_pipeline: FakeLLM, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     monkeypatch.setattr(conversation, "rewriter_from_env", lambda: rewriter)
     searched: list[str] = []
 
-    def fake_search(conn, query, vector, k, mode):
+    def fake_search(conn, query, vector, k, mode, roles, include_superseded=False):
         searched.append(query)
         return CHUNKS[:k]
 

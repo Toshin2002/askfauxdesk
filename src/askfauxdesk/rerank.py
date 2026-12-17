@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
-from askfauxdesk.retrieval import SearchResult
+from askfauxdesk.retrieval import SearchResult, demote_outdated
 
 DEFAULT_RERANK_MODEL = "BAAI/bge-reranker-base"
 RERANK_CANDIDATES = 30  # how many retrieved chunks the reranker rescores
@@ -76,10 +76,12 @@ def rerank(
 ) -> list[SearchResult]:
     """The top_n chunks by reranker score, best first; each chunk's score becomes that score.
 
-    Ties keep the retrieval order (Python's sort is stable).
+    Ties keep the retrieval order (Python's sort is stable). Partially-outdated chunks are
+    then moved down (retrieval.demote_outdated) before cutting to top_n.
     """
     if top_n < 1:
         raise ValueError(f"top_n must be at least 1, got {top_n}")
     scores = reranker.score(query, [c.text for c in chunks])
     order = sorted(range(len(chunks)), key=lambda i: -scores[i])
-    return [replace(chunks[i], score=scores[i]) for i in order[:top_n]]
+    reranked = [replace(chunks[i], score=scores[i]) for i in order]
+    return demote_outdated(reranked)[:top_n]

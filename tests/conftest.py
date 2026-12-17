@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -42,8 +43,8 @@ def corpus_missing_metadata(tmp_path: Path) -> tuple[Path, Path]:
     return corpus_dir, metadata
 
 
-@pytest.fixture
-def conn() -> Iterator[psycopg.Connection]:
+@contextmanager
+def temp_schema_connection() -> Iterator[psycopg.Connection]:
     """A Postgres connection whose tables live in a fresh, temporary schema.
 
     Skips the test when no database is configured (run: uv run --env-file .env pytest).
@@ -63,3 +64,26 @@ def conn() -> Iterator[psycopg.Connection]:
     finally:
         admin.execute(f"DROP SCHEMA {schema} CASCADE")
         admin.close()
+
+
+@pytest.fixture
+def conn() -> Iterator[psycopg.Connection]:
+    """A connection to a fresh, temporary schema (see temp_schema_connection)."""
+    with temp_schema_connection() as test_conn:
+        yield test_conn
+
+
+@pytest.fixture(scope="module")
+def real_index():
+    """(connection, embedder): the real corpus indexed with the real embedding model into a
+    temporary schema, shared by a module's tests (embedding ~150 chunks takes a while)."""
+    from askfauxdesk.embeddings import SentenceTransformerEmbedder
+    from askfauxdesk.ingest import load_corpus
+    from askfauxdesk.store import index_corpus, migrate
+
+    with temp_schema_connection() as test_conn:
+        embedder = SentenceTransformerEmbedder()
+        migrate(test_conn)
+        documents = load_corpus("Context-folder/corpus", "Context-folder/metadata.json")
+        index_corpus(test_conn, documents, embedder.model_name, lambda: embedder)
+        yield test_conn, embedder

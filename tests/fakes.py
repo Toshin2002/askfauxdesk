@@ -39,9 +39,15 @@ class Corpus:
         self.metadata = root / "metadata.json"
         self.entries: dict[str, dict] = {}
 
-    def write(self, doc_id: str, name: str, text: str, roles: list[str]) -> None:
+    def write(self, doc_id: str, name: str, text: str, roles: list[str], **extra) -> None:
+        """Add a document; `extra` sets more metadata.json fields (status, supersedes, ...)."""
         (self.dir / name).write_text(text, encoding="utf-8")
-        self.entries[doc_id] = {"id": doc_id, "path": f"corpus/{name}", "allowed_roles": roles}
+        self.entries[doc_id] = {
+            "id": doc_id,
+            "path": f"corpus/{name}",
+            "allowed_roles": roles,
+            **extra,
+        }
         self._save()
 
     def remove(self, doc_id: str) -> None:

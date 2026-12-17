@@ -11,10 +11,12 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from askfauxdesk.analytics import QUERY_FUNCTIONS, AnalyticsError, Tickets, run_query
 from askfauxdesk.generation import DEFAULT_PROVIDER, Answer, ChatModel, LLMClient, LLMError
+from askfauxdesk.roles import can_see
 
 DOCUMENT_QA = "document_qa"
 TICKET_ANALYTICS = "ticket_analytics"
@@ -89,17 +91,23 @@ def route_question(question: str, llm: ChatModel) -> Route:
         return Route(DOCUMENT_QA, note=f"router fallback: {err}")
 
 
-def answer_by_route(route: Route, tickets_loader) -> tuple[Route, Answer | None]:
+def answer_by_route(
+    route: Route, tickets_loader, roles: Sequence[str]
+) -> tuple[Route, Answer | None]:
     """For ticket_analytics, run the chosen query and return its Answer.
 
+    `roles` is the user's expanded role set: the ticket CSV is queried only if its
+    allowed_roles (metadata.json) overlap it, the same rule as the SQL filter on chunks.
     Returns (route, None) for document_qa, or (document_qa fallback route, None) when the
-    query can't run (bad parameters, missing CSV): the caller then uses the normal
-    document pipeline. `tickets_loader` is called only when a query actually runs.
+    query can't or may not run: the caller then uses the normal (role-filtered) document
+    pipeline. `tickets_loader` is called only for ticket_analytics routes.
     """
     if route.route != TICKET_ANALYTICS:
         return route, None
     try:
         tickets: Tickets = tickets_loader()
+        if not can_see(tickets.allowed_roles, list(roles)):
+            return Route(DOCUMENT_QA, note="analytics fallback: not allowed for this role"), None
         result = run_query(tickets, route.function or "", route.params)
     except (AnalyticsError, OSError) as err:
         return Route(DOCUMENT_QA, note=f"analytics fallback: {err}"), None

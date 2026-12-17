@@ -57,6 +57,9 @@ def build_prompt(question: str, chunks: Sequence[SearchResult]) -> tuple[str, st
             f"[{number}] doc_id: {chunk.doc_id} | title: {chunk.title} | "
             f"section: {_section(chunk)} | effective date: {effective}"
         )
+        if chunk.status == "superseded":  # only present when history was requested
+            replaced = f" by {chunk.superseded_by}" if chunk.superseded_by else ""
+            header += f" | status: superseded{replaced} (an older version)"
         passages.append(f"{header}\n{_body(chunk)}")
 
     user = "<context>\n" + "\n\n".join(passages) + "\n</context>\n\n" + f"Question: {question}"

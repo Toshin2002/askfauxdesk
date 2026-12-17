@@ -50,6 +50,7 @@ class Tickets:
     frame: pd.DataFrame  # every column as text; missing values as ""
     doc_id: str  # from metadata.json, used for the [doc_id] citation
     title: str
+    allowed_roles: list[str] = field(default_factory=list)  # who may query it (metadata.json)
 
 
 def load_tickets(
@@ -63,7 +64,12 @@ def load_tickets(
     if entry is None:
         raise AnalyticsError(f"{path} has no entry in {metadata_path}")
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
-    return Tickets(frame=frame, doc_id=entry["id"], title=entry.get("title") or path.stem)
+    return Tickets(
+        frame=frame,
+        doc_id=entry["id"],
+        title=entry.get("title") or path.stem,
+        allowed_roles=list(entry.get("allowed_roles") or []),
+    )
 
 
 @dataclass

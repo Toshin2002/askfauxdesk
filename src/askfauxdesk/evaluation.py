@@ -25,13 +25,15 @@ from typing import Any
 from askfauxdesk.generation import ChatModel, LLMError, generate_answer, is_idk
 from askfauxdesk.rerank import RERANK_CANDIDATES, RERANK_TOP_N, Reranker, rerank
 from askfauxdesk.retrieval import SearchResult
+from askfauxdesk.roles import DEFAULT_ROLE, expand_role
 from askfauxdesk.router import DOCUMENT_QA, answer_by_route, route_question
 
 DEFAULT_EVAL_SET = "Context-folder/eval/eval_set.json"
 DEFAULT_RESULTS_DIR = "results"
 SKIPPED_TYPES = frozenset({"unanswerable"})  # no expected document to retrieve
 
-SearchFn = Callable[[str, int], Sequence[SearchResult]]
+# search(question, k, role): the k best chunks that a user with `role` may see.
+SearchFn = Callable[[str, int, str], Sequence[SearchResult]]
 
 
 @dataclass(frozen=True)
@@ -163,15 +165,13 @@ def evaluate_retrieval(
     config: dict[str, Any] | None = None,
     reranker: Reranker | None = None,
 ) -> RetrievalReport:
-    """Run `search(question, k)` for each evaluable question and score the results.
+    """Run `search(question, k, asking_role)` for each evaluable question and score them.
 
     With a reranker, RERANK_CANDIDATES chunks are retrieved and reranked, and the top k
     of the reranked list are scored (so recall@k stays comparable with no reranking).
     """
     kept, skipped = retrieval_questions(questions)
-    per_question = [
-        evaluate_question(q, _retrieve(q.question, search, k, reranker)[0][:k]) for q in kept
-    ]
+    per_question = [evaluate_question(q, _retrieve(q, search, k, reranker)[0][:k]) for q in kept]
     overall, by_type = summarize(per_question)
     return RetrievalReport(
         config={**(config or {}), "k": k, **_rerank_config(reranker)},
@@ -426,12 +426,21 @@ def _rerank_config(reranker: Reranker | None) -> dict[str, Any]:
     }
 
 
+def question_role(question: EvalQuestion) -> str:
+    """The role the question is asked as (eval_set asking_role); public if not given."""
+    return question.asking_role or DEFAULT_ROLE
+
+
 def _retrieve(
-    question: str, search: SearchFn, k: int, reranker: Reranker | None
+    q: EvalQuestion, search: SearchFn, k: int, reranker: Reranker | None
 ) -> tuple[list[SearchResult], float, float | None]:
-    """(chunks, retrieval_ms, rerank_ms). Without a reranker: k chunks, rerank_ms None."""
+    """(chunks, retrieval_ms, rerank_ms), searching as the question's asking_role.
+
+    Without a reranker: k chunks, rerank_ms None.
+    """
+    question = q.question
     start = time.perf_counter()
-    chunks = list(search(question, RERANK_CANDIDATES if reranker else k))
+    chunks = list(search(question, RERANK_CANDIDATES if reranker else k, question_role(q)))
     retrieval_ms = (time.perf_counter() - start) * 1000
     if reranker is None:
         return chunks, retrieval_ms, None
@@ -540,7 +549,7 @@ def evaluate_answers(
         if router is not None and tickets_loader is not None:
             router_before = len(router.history)
             route = route_question(q.question, router)
-            route, routed = answer_by_route(route, tickets_loader)
+            route, routed = answer_by_route(route, tickets_loader, expand_role(question_role(q)))
             route_name, route_note = route.route, route.note
             if routed is not None:
                 call = ", ".join(f"{k}={v}" for k, v in route.params.items() if v)
@@ -550,7 +559,7 @@ def evaluate_answers(
         if routed is not None:
             chunks, retrieval_ms, rerank_ms = list(routed.chunks), 0.0, None
         else:
-            chunks, retrieval_ms, rerank_ms = _retrieve(q.question, search, k, reranker)
+            chunks, retrieval_ms, rerank_ms = _retrieve(q, search, k, reranker)
         gen_before, judge_before = len(generator.history), len(judge.history)
         answer, cited = "", []
         try:
