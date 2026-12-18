@@ -68,18 +68,21 @@ def test_system_prompt_states_the_grounding_rules() -> None:
     assert IDK_ANSWER in system
 
 
-def test_context_is_numbered_with_title_section_and_date() -> None:
+def test_each_chunk_is_wrapped_in_document_tags_with_its_metadata() -> None:
     _, user = build_prompt("What is the refund window?", CHUNKS)
 
     assert (
-        "[1] doc_id: D09 | title: Refund Policy (v2) | section: Page 1 | "
-        "effective date: 2026-03-01" in user
+        '<document index="1" doc_id="D09" title="Refund Policy (v2)" section="Page 1" '
+        'effective_date="2026-03-01">\nAnnual plans: full refund within 30 days.\n</document>'
+    ) in user
+    assert (
+        '<document index="2" doc_id="D06" title="Help Center" section="Billing > Refunds?" ' in user
     )
-    assert "[2] doc_id: D06 | title: Help Center | section: Billing > Refunds? | " in user
-    assert "effective date: unknown" in user  # D06 has no date
-    assert "Annual plans: full refund within 30 days." in user
+    assert 'effective_date="unknown"' in user  # D06 has no date
     assert "Refund Policy (v2) > Page 1\n\n" not in user  # prefix line not repeated
-    assert user.index("[1]") < user.index("[2]") < user.index("Question: What is the refund")
+    assert user.startswith("<documents>\n")
+    assert user.count("<document ") == user.count("</document>") == 2
+    assert user.index('index="1"') < user.index('index="2"') < user.index("Question: What is")
 
 
 # --------------------------------------------------------------------------- citations
@@ -222,7 +225,7 @@ def test_prompt_marks_superseded_passages_with_their_replacement() -> None:
     )
     _, user = build_prompt("Refund window?", [old, new])
     assert (
-        "doc_id: D08 | title: Refund Policy v1 | section: - | effective date: 2024-02-01 "
-        "| status: superseded by D09 (an older version)"
+        'doc_id="D08" title="Refund Policy v1" section="-" effective_date="2024-02-01" '
+        'status="superseded by D09 (an older version)">'
     ) in user
-    assert "effective date: 2026-03-01\n" in user  # current passages: header unchanged
+    assert 'effective_date="2026-03-01">\n' in user  # current passages: no status attribute

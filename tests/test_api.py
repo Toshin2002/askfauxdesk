@@ -391,3 +391,120 @@ def test_short_secret_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JWT_SECRET", "short")
     with pytest.raises(auth.AuthConfigError):
         auth.secret_from_env()
+
+
+# --------------------------------------------------------------------------- observability
+
+
+def test_every_response_has_a_request_id(client: TestClient) -> None:
+    generated = client.get("/health").headers["x-request-id"]
+    assert len(generated) == 32
+    echoed = client.get("/health", headers={"X-Request-ID": "my-trace-123"})
+    assert echoed.headers["x-request-id"] == "my-trace-123"
+    unsafe = client.get("/health", headers={"X-Request-ID": "bad id\nwith newline"})
+    assert unsafe.headers["x-request-id"] != "bad id\nwith newline"  # replaced, not echoed
+
+
+def _json_logs(text: str) -> list[dict]:
+    return [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+
+
+def test_logs_are_json_lines_with_request_id_user_and_stages(
+    client: TestClient, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.llm.last_usage = (1200, 80)
+    capsys.readouterr()  # drop startup logs
+    response = client.post(
+        "/ask",
+        json={"question": "refund window?"},
+        headers={**bearer("hr"), "X-Request-ID": "req-42"},
+    )
+    assert response.status_code == 200
+    logs = _json_logs(capsys.readouterr().err)
+
+    assert logs and all(entry["request_id"] == "req-42" for entry in logs)
+    stages = {e["stage"]: e for e in logs if e["event"] == "stage"}
+    assert list(stages) == ["route", "retrieve", "generate"]
+    assert stages["retrieve"]["chunk_ids"] == ["c1", "c2"]
+    assert stages["retrieve"]["scores"] == [0.9, 0.4]
+    assert stages["generate"]["input_tokens"] == 1200
+    assert stages["generate"]["output_tokens"] == 80
+    assert stages["generate"]["cost_usd"] == pytest.approx((1200 * 0.33 + 80 * 0.71) / 1e6)
+    assert stages["generate"]["cited_doc_ids"] == ["D09"]
+    request_line = logs[-1]
+    assert request_line["event"] == "request" and request_line["status"] == 200
+    assert request_line["user"] == "dev-user" and request_line["role"] == "hr"
+
+
+@pytest.fixture(scope="module")
+def spans():
+    """Collect finished spans in memory (the global provider can only be set once)."""
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = trace.get_tracer_provider()
+    if not isinstance(provider, TracerProvider):
+        provider = TracerProvider()
+        trace.set_tracer_provider(provider)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    return exporter
+
+
+def test_stream_request_is_one_trace_with_a_span_per_stage(client: TestClient, spans) -> None:
+    spans.clear()
+    history_turns = [{"role": "user", "content": "Which plan has SSO?"}]
+    response = client.post(
+        "/ask/stream",
+        json={"question": "how much?", "history": history_turns},
+        headers={**bearer(), "X-Request-ID": "req-stream"},
+    )
+    assert response.status_code == 200
+    ours = {"ask_stream", "rewrite", "route", "retrieve", "generate"}
+    finished = {s.name: s for s in spans.get_finished_spans()}
+    assert ours <= set(finished)  # FastAPI adds its own request spans to the same trace
+    root = finished["ask_stream"]
+    assert root.attributes["request_id"] == "req-stream"
+    for name in ("rewrite", "route", "retrieve", "generate"):
+        span = finished[name]
+        assert span.context.trace_id == root.context.trace_id  # same trace
+        assert span.parent.span_id == root.context.span_id  # child of the request span
+    assert list(finished["retrieve"].attributes["chunk_ids"]) == ["c1", "c2"]
+    assert finished["generate"].attributes["stream"] is True
+
+
+# --------------------------------------------------------------------------- rate limit
+
+
+def test_rate_limit_per_user_returns_429_with_retry_after(fakes: Fakes) -> None:
+    from askfauxdesk.api import RateLimiter
+
+    with TestClient(
+        create_app(fakes.pipeline, secret=SECRET, rate_limiter=RateLimiter(limit=2))
+    ) as client:
+        alice = {"Authorization": f"Bearer {auth.issue_token('public', SECRET, subject='alice')}"}
+        bob = {"Authorization": f"Bearer {auth.issue_token('public', SECRET, subject='bob')}"}
+        body = {"query": "refunds"}
+        assert client.post("/search", json=body, headers=alice).status_code == 200
+        assert client.post("/search", json=body, headers=alice).status_code == 200
+        limited = client.post("/search", json=body, headers=alice)
+        assert limited.status_code == 429
+        assert 1 <= int(limited.headers["retry-after"]) <= 60
+        assert client.post("/search", json=body, headers=bob).status_code == 200  # own bucket
+        assert client.get("/health").status_code == 200  # health is never limited
+
+
+def test_rate_limiter_window_slides() -> None:
+    from askfauxdesk.api import RateLimiter
+
+    now = [0.0]
+    limiter = RateLimiter(limit=2, window=60, clock=lambda: now[0])
+    assert limiter.check("u") is None and limiter.check("u") is None
+    assert limiter.check("u") == pytest.approx(60)
+    now[0] = 30.0
+    assert limiter.check("u") == pytest.approx(30)  # oldest hit leaves the window at t=60
+    now[0] = 60.5
+    assert limiter.check("u") is None
+    assert RateLimiter(limit=0).check("u") is None  # 0 = off

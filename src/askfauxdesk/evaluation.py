@@ -22,7 +22,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from askfauxdesk.generation import ChatModel, LLMError, generate_answer, is_idk
+from askfauxdesk.generation import (
+    ChatModel,
+    LLMError,
+    LLMRateLimitError,
+    generate_answer,
+    is_idk,
+)
 from askfauxdesk.rerank import RERANK_CANDIDATES, RERANK_TOP_N, Reranker, rerank
 from askfauxdesk.retrieval import SearchResult
 from askfauxdesk.roles import DEFAULT_ROLE, expand_role
@@ -210,6 +216,10 @@ def save_report(
 
 DEFAULT_LLM_CACHE = "results/llm_cache.json"
 MAX_CONSECUTIVE_LLM_ERRORS = 3  # stop early instead of burning through a rate limit
+# Free-tier limits are per minute: on a rate limit, wait and retry the question this many
+# times (replies already received come from the cache) before counting it as an error.
+RATE_LIMIT_RETRIES = 2
+RATE_LIMIT_WAIT_SECONDS = 60.0
 
 
 # --------------------------------------------------------------------------- LLM cache
@@ -533,6 +543,8 @@ def evaluate_answers(
     reranker: Reranker | None = None,
     router: CachedChatModel | None = None,
     tickets_loader: Callable[[], Any] | None = None,
+    rate_limit_wait_s: float = RATE_LIMIT_WAIT_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> AnswerReport:
     """Retrieve, generate and judge every question (unanswerable ones included).
 
@@ -563,9 +575,17 @@ def evaluate_answers(
         gen_before, judge_before = len(generator.history), len(judge.history)
         answer, cited = "", []
         try:
-            generated = routed or generate_answer(q.question, chunks, generator)
-            answer, cited = generated.answer, generated.cited_doc_ids
-            correct, faithful, reason, scored_by = score_answer(q, answer, chunks, judge)
+            for attempt in range(RATE_LIMIT_RETRIES + 1):
+                try:
+                    generated = routed or generate_answer(q.question, chunks, generator)
+                    answer, cited = generated.answer, generated.cited_doc_ids
+                    correct, faithful, reason, scored_by = score_answer(q, answer, chunks, judge)
+                    break
+                except LLMRateLimitError:
+                    if attempt == RATE_LIMIT_RETRIES:
+                        raise
+                    print(f"rate limit on {q.id}: waiting {rate_limit_wait_s:g} s", flush=True)
+                    sleep(rate_limit_wait_s)
             consecutive_errors = 0
         except (LLMError, JudgeError) as err:
             correct = faithful = None
@@ -819,3 +839,124 @@ def write_markdown_report(
     for path in paths:
         path.write_text(markdown, encoding="utf-8")
     return paths
+
+
+# =========================================================================== CI subset + gate
+
+DEFAULT_SUBSET_SEED = 42
+DEFAULT_MAX_DROP_POINTS = 5.0
+GATED_METRICS = ("recall", "correctness")  # recall@k (retrieval) and correctness (answers)
+
+
+def select_subset(
+    questions: Sequence[EvalQuestion], size: int, seed: int = DEFAULT_SUBSET_SEED
+) -> list[EvalQuestion]:
+    """A fixed, seeded sample of `size` questions, spread over question types.
+
+    Each type's questions are shuffled with the seed, then types take turns (in sorted
+    order) giving one question each until `size` are picked, so every type is represented
+    before any type gets a second question. Same questions + seed -> same subset.
+    Returned in the eval set's original order.
+    """
+    import random
+
+    if size < 1:
+        raise ValueError(f"subset size must be at least 1, got {size}")
+    if size >= len(questions):
+        return list(questions)
+    rng = random.Random(seed)
+    by_type: dict[str, list[EvalQuestion]] = {}
+    for q in questions:
+        by_type.setdefault(q.question_type, []).append(q)
+    queues = []
+    for question_type in sorted(by_type):
+        group = sorted(by_type[question_type], key=lambda q: q.id)
+        rng.shuffle(group)
+        queues.append(group)
+    picked: set[str] = set()
+    while len(picked) < size:
+        for queue in queues:
+            if queue and len(picked) < size:
+                picked.add(queue.pop(0).id)
+    return [q for q in questions if q.id in picked]
+
+
+@dataclass
+class GateRow:
+    metric: str
+    baseline: float
+    current: float
+    drop_points: float  # positive = worse than the baseline, in percentage points
+    ok: bool
+
+
+def baseline_scores(retrieval: RetrievalReport, answers: AnswerReport) -> dict[str, float]:
+    return {
+        "recall": retrieval.overall["recall"],
+        "correctness": answers.overall["correctness"],
+    }
+
+
+def build_baseline(
+    retrieval: RetrievalReport,
+    answers: AnswerReport,
+    subset_ids: Sequence[str],
+    seed: int,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """What results/ci_baseline.json stores: the scores plus how they were produced."""
+    return {
+        "created": f"{(now or datetime.now()):%Y-%m-%d %H:%M}",
+        "subset": {"size": len(subset_ids), "seed": seed, "ids": list(subset_ids)},
+        "k": retrieval.config.get("k"),
+        "retrieval_mode": retrieval.config.get("retrieval_mode"),
+        "rerank": retrieval.config.get("rerank", "off"),
+        "generator_model": answers.config.get("generator_model"),
+        "judge_model": answers.config.get("judge_model"),
+        "scores": baseline_scores(retrieval, answers),
+    }
+
+
+def compare_to_baseline(
+    current: dict[str, float],
+    baseline: dict[str, Any],
+    max_drop_points: float = DEFAULT_MAX_DROP_POINTS,
+) -> list[GateRow]:
+    """One row per gated metric; ok=False when it fell more than max_drop_points."""
+    rows = []
+    for metric in GATED_METRICS:
+        base = float(baseline["scores"][metric])
+        now = float(current[metric])
+        drop = round((base - now) * 100, 2)
+        rows.append(GateRow(metric, base, now, drop, ok=drop <= max_drop_points))
+    return rows
+
+
+def gate_markdown(
+    rows: Sequence[GateRow],
+    baseline: dict[str, Any],
+    max_drop_points: float,
+    subset_ids: Sequence[str],
+    seed: int,
+    passed: bool,
+    note: str = "",
+) -> str:
+    lines = [
+        "## CI regression check",
+        "",
+        f"- **Result:** {'PASS' if passed else 'FAIL'}"
+        + (f": {note}" if note else "")
+        + f" (fails when a metric drops more than {max_drop_points:g} points below the "
+        f"baseline of {baseline.get('created', '?')})",
+        f"- **Subset:** {len(subset_ids)} questions, seed {seed}: {', '.join(subset_ids)}",
+        "",
+        "| metric | baseline | this run | change (points) | ok |",
+        "|---|--:|--:|--:|:-:|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| {r.metric} | {r.baseline:.3f} | {r.current:.3f} | {-r.drop_points:+.1f} "
+            f"| {'✓' if r.ok else '✗'} |"
+        )
+    lines.append("")
+    return "\n".join(lines)

@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 # AskFauxdesk API image. Stages:
 #   deps    -> third-party packages only (rebuilt only when pyproject.toml / uv.lock change)
-#   models  -> embedding + reranker weights downloaded once, at build time
+#   models  -> embedding + reranker weights downloaded once, at build time. Independent of
+#              `deps` (only the Hugging Face downloader), so changing our packages never
+#              re-downloads the 1.2 GB of weights; only changing a model name does.
 #   builder -> deps + this project's code
 #   runtime -> slim final image: venv, code, migrations, models; runs as a non-root user
 # Build: docker compose build   (or: docker build -t askfauxdesk-api .)
@@ -23,15 +25,20 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 
 # --------------------------------------------------------------------------- models
-FROM deps AS models
+FROM python:${PYTHON_VERSION}-slim AS models
+COPY --from=ghcr.io/astral-sh/uv:0.13.14 /uv /bin/uv
 # Keep in step with EMBEDDING_MODEL in .env and rerank.DEFAULT_RERANK_MODEL.
 ARG EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
 ARG RERANK_MODEL=BAAI/bge-reranker-base
-ENV HF_HOME=/models
-RUN /app/.venv/bin/python -c "\
-from sentence_transformers import CrossEncoder, SentenceTransformer; \
-SentenceTransformer('${EMBEDDING_MODEL}'); \
-CrossEncoder('${RERANK_MODEL}')"
+# Same version as uv.lock, so the cache layout matches what the app reads.
+ARG HF_HUB_VERSION=2.7.0
+ENV HF_HOME=/models UV_PYTHON_DOWNLOADS=never
+# Only the files sentence-transformers loads (configs, tokenizer, safetensors weights);
+# skips the duplicate pytorch_model.bin and onnx/ copies of the same weights.
+RUN uv run --no-project --with "huggingface-hub==${HF_HUB_VERSION}" python -c "\
+from huggingface_hub import snapshot_download; \
+allow = ['*.json', '*.safetensors', '*.txt', '*.model', '*.md']; \
+[snapshot_download(m, allow_patterns=allow) for m in ('${EMBEDDING_MODEL}', '${RERANK_MODEL}')]"
 
 # --------------------------------------------------------------------------- builder
 FROM deps AS builder

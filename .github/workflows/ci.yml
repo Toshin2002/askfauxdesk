@@ -1,0 +1,123 @@
+# CI: lint + unit tests on every push/PR, then a small eval against a Postgres service
+# container that fails the build if recall@5 or correctness regress.
+#
+# Needs one repository secret: LLM_API_KEY (Settings > Secrets and variables > Actions).
+# LLM cost per eval run: 0 calls when retrieval and prompts are unchanged (replies are
+# cached between runs); at most ~15 gpt-oss-20b + ~30 gpt-oss-120b calls otherwise.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:  # a newer push to the same branch cancels the older run
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint + unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.14"
+          python-version: "3.11"
+          enable-cache: true
+      - name: Install dependencies (exactly uv.lock)
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format
+        run: uv run ruff format --check .
+      - name: Unit tests (no models, database or LLM)
+        run: uv run pytest -m "not slow and not db and not llm"
+
+  eval:
+    name: Eval subset vs baseline
+    needs: checks
+    # Secrets aren't available to pull requests from forks: skip the eval there.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          # Throwaway database that only lives for this job; not a real credential.
+          POSTGRES_USER: askfauxdesk
+          POSTGRES_PASSWORD: ci-throwaway
+          POSTGRES_DB: askfauxdesk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U askfauxdesk -d askfauxdesk"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: askfauxdesk
+      POSTGRES_PASSWORD: ci-throwaway
+      POSTGRES_DB: askfauxdesk
+      RETRIEVAL_MODE: hybrid
+      RERANK: "off"  # the cross-encoder takes ~30 s per question on CPU
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the LLM secret is set
+        run: |
+          if [ -z "$LLM_API_KEY" ]; then
+            echo "::error::Add the LLM_API_KEY repository secret (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.14"
+          python-version: "3.11"
+          enable-cache: true
+      - name: Install dependencies (exactly uv.lock)
+        run: uv sync --frozen
+      - name: Cache the embedding model
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-bge-small-en-v1.5
+      # Reuse LLM replies from earlier runs: unchanged prompts make no new calls. Each run
+      # saves a new cache entry; restore-keys picks the most recent one.
+      - name: Restore the LLM reply cache
+        uses: actions/cache/restore@v6
+        with:
+          path: results/llm_cache.json
+          key: llm-cache-${{ github.run_id }}
+          restore-keys: llm-cache-
+      - name: Create the schema
+        run: uv run askfauxdesk migrate
+      - name: Index the corpus
+        run: uv run askfauxdesk index
+      - name: Eval (15-question subset, seed 42) and regression check
+        run: >-
+          uv run askfauxdesk eval --subset 15 --seed 42 --tag ci
+          --baseline results/ci_baseline.json --max-drop 5
+      - name: Save the LLM reply cache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: results/llm_cache.json
+          key: llm-cache-${{ github.run_id }}
+      - name: Upload the report
+        if: always()  # also (especially) when the regression check failed
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-report
+          path: |
+            results/REPORT.md
+            results/*_ci.json
+          if-no-files-found: warn

@@ -8,5 +8,6 @@ build/
 *.egg-info/
 .env
 
-# Generated evaluation outputs (askfauxdesk eval-retrieval)
-results/
+# Generated evaluation outputs (askfauxdesk eval-retrieval), except the CI baseline
+results/*
+!results/ci_baseline.json

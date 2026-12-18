@@ -19,7 +19,7 @@ from askfauxdesk.evaluation import (
     save_answer_report,
     score_answer,
 )
-from askfauxdesk.generation import IDK_ANSWER, LLMError
+from askfauxdesk.generation import IDK_ANSWER, LLMError, LLMRateLimitError
 from askfauxdesk.retrieval import SearchResult
 
 CHUNK = SearchResult(
@@ -173,6 +173,53 @@ def test_errors_are_recorded_not_scored_and_stop_the_run(tmp_path: Path) -> None
     assert len(report.questions) == 3  # stopped after 3 errors in a row
     assert all(r.scored_by == "error" and r.correct is None for r in report.questions)
     assert report.overall["n"] == 0 and report.overall["errors"] == 3
+
+
+def run_with_sleep(questions, generator_replies, judge_replies, tmp_path: Path):
+    waits: list[float] = []
+    cache = LLMCache(tmp_path / "cache.json")
+    generator = CachedChatModel(FakeLLM(*generator_replies, model="gen"), cache)
+    judge = CachedChatModel(FakeLLM(*judge_replies, model="judge"), cache)
+    report = evaluate_answers(
+        questions,
+        lambda q, k, role: [CHUNK],
+        generator,
+        judge,
+        k=5,
+        rate_limit_wait_s=7,
+        sleep=waits.append,
+    )
+    return report, waits
+
+
+def test_rate_limit_waits_and_retries_the_question(tmp_path: Path) -> None:
+    # The judge is rate-limited once: wait, retry; the answer comes from the cache.
+    report, waits = run_with_sleep(
+        [ANSWERABLE],
+        ["Within 30 days [D09]."],
+        [LLMRateLimitError("rate limit"), verdict_json(1, 1)],
+        tmp_path,
+    )
+
+    assert waits == [7]
+    assert report.overall["errors"] == 0 and report.overall["correctness"] == 1.0
+    assert report.cache_hits == 1  # the generated answer was not paid for twice
+
+
+def test_rate_limit_gives_up_after_the_retries(tmp_path: Path) -> None:
+    report, waits = run_with_sleep(
+        [ANSWERABLE], [LLMRateLimitError("rate limit")], ["unused"], tmp_path
+    )
+
+    assert waits == [7, 7]  # RATE_LIMIT_RETRIES = 2
+    assert report.questions[0].scored_by == "error"
+
+
+def test_other_llm_errors_are_not_retried(tmp_path: Path) -> None:
+    report, waits = run_with_sleep([ANSWERABLE], [LLMError("bad key")], ["unused"], tmp_path)
+
+    assert waits == []
+    assert report.overall["errors"] == 1
 
 
 def test_save_answer_report(tmp_path: Path) -> None:

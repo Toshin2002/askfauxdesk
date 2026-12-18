@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import statistics
 import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from askfauxdesk.chunking import Chunk, ChunkConfig, chunk_documents
 from askfauxdesk.ingest import MissingMetadataError, ParsedDocument, load_corpus
@@ -701,8 +703,18 @@ def run_evaluation(
     cache_path: str | None = None,
     limit: int | None = None,
     tag: str | None = None,
+    subset: int | None = None,
+    seed: int = 42,
+    baseline_path: str | None = None,
+    max_drop: float = 5.0,
+    write_baseline: str | None = None,
 ) -> int:
-    """Run the retrieval and/or answer evaluation; with both, also write REPORT.md."""
+    """Run the retrieval and/or answer evaluation; with both, also write REPORT.md.
+
+    subset/seed: evaluate a fixed, seeded, type-stratified sample (CI). baseline_path:
+    exit 1 if recall@k or correctness dropped more than max_drop points below it.
+    write_baseline: save this run's scores as the new baseline.
+    """
     import functools
 
     import psycopg
@@ -718,6 +730,25 @@ def run_evaluation(
     except (OSError, ValueError, KeyError) as err:
         print(f"error: could not read eval set {eval_set}: {err}", file=sys.stderr)
         return 1
+    if subset:
+        questions = evaluation.select_subset(questions, subset, seed)
+        ids = ", ".join(q.id for q in questions)
+        print(f"Subset: {len(questions)} questions, seed {seed}: {ids}")
+    baseline = None
+    if baseline_path:
+        try:
+            baseline = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            print(f"error: could not read baseline {baseline_path}: {err}", file=sys.stderr)
+            return 1
+        expected = baseline.get("subset", {}).get("ids")
+        if expected and expected != [q.id for q in questions]:
+            print(
+                f"error: this run's questions differ from the baseline's subset ({expected}); "
+                "use the same --subset/--seed, or write a new baseline",
+                file=sys.stderr,
+            )
+            return 1
     llms = None
     if answer_eval:
         llms = _make_eval_llms(cache_path)  # before the slow model load: fail fast
@@ -798,6 +829,7 @@ def run_evaluation(
     if ans_report:
         path = evaluation.save_answer_report(ans_report, results_dir, tag=tag)
         print(f"Answer results saved to {path}")
+    exit_code = 0
     if ret_report and ans_report:
         from askfauxdesk import gate
 
@@ -805,9 +837,38 @@ def run_evaluation(
         latest_gate = gate.load_latest_report(results_dir)  # keep the tune-gate section
         if latest_gate is not None:
             markdown = gate.upsert_section(markdown, gate.markdown_section(latest_gate))
+        ids = [q.id for q in questions]
+        if baseline is not None:
+            rows = evaluation.compare_to_baseline(
+                evaluation.baseline_scores(ret_report, ans_report), baseline, max_drop
+            )
+            incomplete = ans_report.stopped_early or ans_report.overall["errors"] > 0
+            passed = all(r.ok for r in rows) and not incomplete
+            note = "answer eval incomplete (LLM errors)" if incomplete else ""
+            markdown += "\n" + evaluation.gate_markdown(
+                rows, baseline, max_drop, ids, seed, passed, note
+            )
+            print(f"\nRegression check against {baseline_path} (max drop {max_drop:g} points):")
+            for r in rows:
+                mark = "ok" if r.ok else "FAIL"
+                print(
+                    f"  {r.metric:<12} baseline {r.baseline:.3f}  now {r.current:.3f}  "
+                    f"change {-r.drop_points:+.1f} points  {mark}"
+                )
+            if note:
+                print(f"  FAIL: {note}")
+            exit_code = 0 if passed else 1
         for path in evaluation.write_markdown_report(markdown, results_dir, tag=tag):
             print(f"Report written to {path}")
-    return 0
+        if write_baseline and (ans_report.stopped_early or ans_report.overall["errors"] > 0):
+            print(f"Baseline NOT written to {write_baseline}: the answer eval had LLM errors.")
+            exit_code = 1
+        elif write_baseline:
+            data = evaluation.build_baseline(ret_report, ans_report, ids, seed)
+            Path(write_baseline).parent.mkdir(parents=True, exist_ok=True)
+            Path(write_baseline).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            print(f"Baseline written to {write_baseline}: {data['scores']}")
+    return exit_code
 
 
 # --------------------------------------------------------------------------- relevance gate
@@ -1051,6 +1112,28 @@ def main(argv: list[str] | None = None) -> int:
         type=_tag,
         help="name for this run, e.g. baseline: saved in file names and REPORT_<tag>.md",
     )
+    full_eval.add_argument(
+        "--subset",
+        type=int,
+        metavar="N",
+        help="only a fixed sample of N questions, spread over question types (see --seed)",
+    )
+    full_eval.add_argument("--seed", type=int, default=42, help="seed for --subset (default 42)")
+    full_eval.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="fail (exit 1) if recall@k or correctness drops more than --max-drop points below "
+        "the scores in FILE, e.g. results/ci_baseline.json",
+    )
+    full_eval.add_argument(
+        "--max-drop",
+        type=float,
+        default=5.0,
+        help="allowed drop in percentage points for --baseline (default 5)",
+    )
+    full_eval.add_argument(
+        "--write-baseline", metavar="FILE", help="save this run's scores as the baseline FILE"
+    )
 
     gate_cmd = commands.add_parser(
         "tune-gate",
@@ -1095,6 +1178,11 @@ def main(argv: list[str] | None = None) -> int:
             cache_path=cache_path,
             limit=args.limit,
             tag=getattr(args, "tag", None),
+            subset=getattr(args, "subset", None),
+            seed=getattr(args, "seed", 42),
+            baseline_path=getattr(args, "baseline", None),
+            max_drop=getattr(args, "max_drop", 5.0),
+            write_baseline=getattr(args, "write_baseline", None),
         )
     if args.command == "eval-retrieval":
         if args.k < 1:

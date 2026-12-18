@@ -1,6 +1,8 @@
 # `docker compose up` : Postgres -> migrations (one-off) -> API (healthy once models load).
 # Indexing is a separate one-off:  docker compose run --rm api askfauxdesk index
 # Settings come from .env (needs LLM_API_KEY and JWT_SECRET for the API to start).
+# Tracing (optional): set OTEL_EXPORTER_OTLP_ENDPOINT in .env and start Jaeger too:
+#   docker compose --profile tracing up -d     -> traces at http://localhost:16686
 
 # Shared by the migrate and api services (same image; only api builds it).
 x-app: &app
@@ -10,6 +12,9 @@ x-app: &app
     # Inside the compose network the database is the `db` service, not localhost.
     POSTGRES_HOST: db
     POSTGRES_PORT: "5432"
+    # If .env enables tracing (for `make serve` it points at localhost), send the
+    # container's traces to the jaeger service instead; unset stays unset (tracing off).
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:+http://jaeger:4318}
   volumes:
     # Only the corpus and its metadata, read-only (ticket analytics and re-indexing read
     # them). eval/ and answer_key/ are never mounted.
@@ -67,6 +72,15 @@ services:
       timeout: 10s
       retries: 5
       start_period: 120s  # loading the embedder and reranker takes a while on CPU
+
+  jaeger:
+    # Trace viewer + OTLP receiver in one container; only with --profile tracing.
+    image: jaegertracing/jaeger:2.23.0
+    profiles: ["tracing"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16686:16686"  # UI
+      - "127.0.0.1:4318:4318"    # OTLP over HTTP (for `make serve` on this machine)
 
 volumes:
   pgdata:

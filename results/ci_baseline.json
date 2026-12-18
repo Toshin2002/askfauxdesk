@@ -1,0 +1,33 @@
+{
+  "created": "2026-12-18 16:39",
+  "subset": {
+    "size": 15,
+    "seed": 42,
+    "ids": [
+      "Q03",
+      "Q04",
+      "Q06",
+      "Q16",
+      "Q20",
+      "Q23",
+      "Q25",
+      "Q29",
+      "Q33",
+      "Q34",
+      "Q35",
+      "Q37",
+      "Q38",
+      "Q39",
+      "Q41"
+    ]
+  },
+  "k": 5,
+  "retrieval_mode": "hybrid",
+  "rerank": "off",
+  "generator_model": "openai/gpt-oss-120b",
+  "judge_model": "openai/gpt-oss-120b",
+  "scores": {
+    "recall": 0.9285714285714286,
+    "correctness": 0.6
+  }
+}

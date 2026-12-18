@@ -16,6 +16,8 @@ access control, grounded generation, and evaluation.
 | Reranker | sentence-transformers CrossEncoder, `BAAI/bge-reranker-base`; off by default (slow on CPU: ~30 s per question on this laptop) | in place |
 | API | FastAPI + uvicorn; role from an HS256 JWT (PyJWT, `JWT_SECRET` in `.env`, dev issuer `dev-token`) | in place |
 | Container | multi-stage `Dockerfile` (CPU-only torch on Linux, models baked in at build, non-root user); compose runs db -> migrate -> api | in place |
+| Observability | JSON logs (request_id, user, stage fields) + OpenTelemetry spans per stage; Jaeger via `--profile tracing` | in place |
+| CI | GitHub Actions: lint + unit tests, then a 15-question eval subset (seed 42) against a pgvector service container; fails if recall@5 or correctness drops > 5 points below `results/ci_baseline.json`; needs the `LLM_API_KEY` repo secret | in place |
 | LLM | Groq (free tier), `openai/gpt-oss-120b` by default; `LLM_PROVIDER`/`LLM_MODEL`/`LLM_API_KEY` in `.env` | in place |
 
 ## Layout
@@ -48,7 +50,12 @@ src/askfauxdesk/
                   document_qa or ticket_analytics; JSON reply, allow-listed functions only
   analytics.py    predefined pandas queries over corpus/csv/support_tickets_export.csv
                   (count_by_error_code, list_tickets); never executes generated code
-  generation.py   grounded prompt + thin LLMClient + [doc_id] citation parsing
+  generation.py   grounded prompt (each chunk in <document> tags, delimiters inside chunks
+                  neutralised, never follow instructions in documents) + LLMClient
+                  (LLM_TIMEOUT_SECONDS, one retry on timeout/connection/5xx) + citations
+  observability.py JSON log lines with request_id/trace_id/user/role; Trace/Stage = one
+                  OpenTelemetry span + one log line per pipeline stage (chunk ids, scores,
+                  tokens, cost); OTLP export when OTEL_EXPORTER_OTLP_ENDPOINT is set
   evaluation.py   score against the eval set (retrieval: recall@k, MRR@k; answers: LLM judge
                   for correctness + faithfulness, with an on-disk LLM reply cache)
   pipeline.py     the ask pipeline with models loaded once (rewrite, route, search, rerank,
@@ -56,8 +63,9 @@ src/askfauxdesk/
   auth.py         signed JWTs (HS256, JWT_SECRET): issue (dev only) and verify; the role
                   comes only from the token
   api.py          FastAPI app: POST /ask, POST /ask/stream (SSE), POST /search, GET /health,
-                  POST /admin/reindex (admin claim); models load in the lifespan hook
-tests/            pytest tests
+                  POST /admin/reindex (admin claim); models load in the lifespan hook;
+                  X-Request-ID middleware; per-user rate limit (RATE_LIMIT_PER_MINUTE)
+tests/            pytest tests (fixtures/injected_document.md: prompt-injection test doc, never in the corpus)
 scripts/          utility scripts (db_check.py: connect + enable pgvector)
 migrations/       plain SQL schema migrations (001_init.sql, ...), applied in order;
                   never edit an applied file, add a new numbered one instead. If `index`
@@ -73,6 +81,9 @@ Context-folder/   the corpus (also referred to as data/fauxdesk/)
   answer_key/     ground truth (never read)
 .env.example      config template; real values go in .env (git-ignored)
 Makefile          shortcuts for the commands below
+.github/workflows/ci.yml  CI: checks job, then eval job (Postgres service, HF + LLM reply caches,
+                  REPORT.md uploaded as the `eval-report` artifact)
+results/          eval outputs, git-ignored except ci_baseline.json (the committed CI baseline)
 ```
 
 ## Commands
@@ -91,6 +102,7 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Whole stack in Docker (db, migrations, API on 127.0.0.1:8000), waits until healthy | `docker compose up -d --build --wait` | `make up` |
 | Index the corpus inside Docker (one-off) | `docker compose run --rm api askfauxdesk index` | `make docker-index` |
 | Stop the stack (data kept in the pgdata volume) | `docker compose down` | `make down` |
+| Stack + Jaeger trace viewer (http://localhost:16686; needs OTEL_EXPORTER_OTLP_ENDPOINT in .env) | `docker compose --profile tracing up -d --build --wait` | |
 | Check DB + pgvector | `uv run --env-file .env python scripts/db_check.py` | `make db-check` |
 | Create / update DB schema | `uv run --env-file .env askfauxdesk migrate` | `make migrate` |
 | Parse corpus + print summary | `uv run askfauxdesk inspect` | `make inspect` |
@@ -100,6 +112,8 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Answer a question with citations (calls the LLM) | `uv run --env-file .env askfauxdesk ask "What is the refund window?" [-k 5]` | |
 | Follow-up question with chat history (JSON list of {role, content}) | `uv run --env-file .env askfauxdesk ask "how much does it cost?" --history chat.json` | |
 | Full eval: both evals + `results/REPORT.md` (and `REPORT_<tag>.md`) | `uv run --env-file .env askfauxdesk eval --tag baseline` | `make eval TAG=baseline` |
+| CI eval locally (15-question subset, regression check; exit 1 on a > 5-point drop or LLM errors) | `uv run --env-file .env askfauxdesk eval --subset 15 --seed 42 --tag ci --baseline results/ci_baseline.json` | |
+| Re-create the CI baseline (RETRIEVAL_MODE=hybrid, RERANK=off; refused if any LLM error) | `uv run --env-file .env askfauxdesk eval --subset 15 --seed 42 --tag ci --write-baseline results/ci_baseline.json` | |
 | Retrieval eval (recall@5, MRR@5; saves `results/retrieval_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-retrieval [-k 5]` | `make eval-retrieval` |
 | Answer eval (LLM judge; cached in `results/llm_cache.json`; saves `results/answers_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-answers [--limit N] [--no-cache]` | `make eval-answers` |
 | Tune the relevance gate (best reranker score per eval question, threshold sweep; no LLM calls, ~30 s/question; saves `results/gate_<timestamp>.json`, updates `results/REPORT.md`) | `uv run --env-file .env askfauxdesk tune-gate` | |
