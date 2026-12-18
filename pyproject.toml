@@ -18,6 +18,7 @@ dependencies = [
     "python-docx>=1.2.0",
     "pyyaml>=6.0.4",
     "sentence-transformers>=6.3.0",
+    "torch>=2.15.0",  # listed directly so the Linux CPU-only source below applies
     "uvicorn>=0.58.0",
 ]
 
@@ -34,6 +35,16 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+
+# Linux (the Docker image) gets CPU-only PyTorch: the default Linux wheels pull ~3 GB of
+# CUDA libraries a CPU container can't use. Windows/macOS keep the normal PyPI wheels.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

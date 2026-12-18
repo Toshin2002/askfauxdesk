@@ -1,3 +1,21 @@
+# `docker compose up` : Postgres -> migrations (one-off) -> API (healthy once models load).
+# Indexing is a separate one-off:  docker compose run --rm api askfauxdesk index
+# Settings come from .env (needs LLM_API_KEY and JWT_SECRET for the API to start).
+
+# Shared by the migrate and api services (same image; only api builds it).
+x-app: &app
+  image: askfauxdesk-api:latest
+  env_file: .env
+  environment:
+    # Inside the compose network the database is the `db` service, not localhost.
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+  volumes:
+    # Only the corpus and its metadata, read-only (ticket analytics and re-indexing read
+    # them). eval/ and answer_key/ are never mounted.
+    - ./Context-folder/corpus:/app/Context-folder/corpus:ro
+    - ./Context-folder/metadata.json:/app/Context-folder/metadata.json:ro
+
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -16,6 +34,39 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  migrate:
+    <<: *app
+    pull_policy: never  # a local image: built by the api service, never pulled
+    command: ["askfauxdesk", "migrate"]
+    restart: "no"  # runs once and exits; the api waits for it to succeed
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    build: .  # the one build; migrate reuses the image
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"  # this machine only
+    healthcheck:
+      # No curl in the slim image: use Python. /health is 200 only when the DB answers
+      # and the models are loaded; a 503 or a refused connection counts as unhealthy.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 120s  # loading the embedder and reranker takes a while on CPU
 
 volumes:
   pgdata:

@@ -15,6 +15,7 @@ access control, grounded generation, and evaluation.
 | Embeddings | sentence-transformers, `BAAI/bge-small-en-v1.5` (384-dim) by default | in place |
 | Reranker | sentence-transformers CrossEncoder, `BAAI/bge-reranker-base`; off by default (slow on CPU: ~30 s per question on this laptop) | in place |
 | API | FastAPI + uvicorn; role from an HS256 JWT (PyJWT, `JWT_SECRET` in `.env`, dev issuer `dev-token`) | in place |
+| Container | multi-stage `Dockerfile` (CPU-only torch on Linux, models baked in at build, non-root user); compose runs db -> migrate -> api | in place |
 | LLM | Groq (free tier), `openai/gpt-oss-120b` by default; `LLM_PROVIDER`/`LLM_MODEL`/`LLM_API_KEY` in `.env` | in place |
 
 ## Layout
@@ -61,7 +62,10 @@ scripts/          utility scripts (db_check.py: connect + enable pgvector)
 migrations/       plain SQL schema migrations (001_init.sql, ...), applied in order;
                   never edit an applied file, add a new numbered one instead. If `index`
                   must fill a new column, bump store.INDEX_FORMAT_VERSION too
-docker-compose.yml  Postgres 16 + pgvector, credentials from .env
+Dockerfile      API image: deps -> models (downloaded at build) -> builder -> runtime (non-root)
+.dockerignore   allow-list: only pyproject.toml, uv.lock, src/, migrations/ (never .env or Context-folder)
+docker-compose.yml  db (Postgres 16 + pgvector) -> migrate (one-off) -> api (healthcheck on /health);
+                    corpus + metadata.json mounted read-only; credentials from .env
 Context-folder/   the corpus (also referred to as data/fauxdesk/)
   corpus/         the ONLY folder to ingest (md, html, pdf, docx, csv)
   metadata.json   per-document access roles, dates, version, status
@@ -83,7 +87,10 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Lint | `uv run ruff check .` | `make lint` |
 | Format | `uv run ruff format .` | `make format` |
 | Lint + test | | `make check` |
-| Start Postgres + pgvector | `docker compose up -d --wait` | `make db-up` |
+| Start Postgres + pgvector only (local dev) | `docker compose up -d --wait db` | `make db-up` |
+| Whole stack in Docker (db, migrations, API on 127.0.0.1:8000), waits until healthy | `docker compose up -d --build --wait` | `make up` |
+| Index the corpus inside Docker (one-off) | `docker compose run --rm api askfauxdesk index` | `make docker-index` |
+| Stop the stack (data kept in the pgdata volume) | `docker compose down` | `make down` |
 | Check DB + pgvector | `uv run --env-file .env python scripts/db_check.py` | `make db-check` |
 | Create / update DB schema | `uv run --env-file .env askfauxdesk migrate` | `make migrate` |
 | Parse corpus + print summary | `uv run askfauxdesk inspect` | `make inspect` |
