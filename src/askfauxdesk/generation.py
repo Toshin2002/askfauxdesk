@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from askfauxdesk.retrieval import SearchResult
 
@@ -123,20 +124,12 @@ class LLMClient:
             api_key=os.environ.get("LLM_API_KEY", ""),
         )
 
-    def complete(self, system: str, user: str) -> str:
+    @contextmanager
+    def _provider_errors(self) -> Iterator[None]:
+        """Turn the SDK's exceptions into LLMError with a hint about what to fix."""
         groq = self._groq
-        extra = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
         try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                # Reasoning models spend part of this budget thinking before they answer.
-                max_completion_tokens=self.max_tokens,
-                **extra,
-            )
+            yield
         except groq.AuthenticationError as err:
             raise LLMError("the LLM provider rejected LLM_API_KEY; check the key in .env") from err
         except groq.RateLimitError as err:
@@ -147,6 +140,24 @@ class LLMClient:
             raise LLMError("could not reach the LLM provider; check your connection") from err
         except groq.APIStatusError as err:
             raise LLMError(f"LLM request failed ({err.status_code}): {err.message}") from err
+
+    def _create(self, system: str, user: str, **kwargs: Any) -> Any:
+        extra = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
+        return self._client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            # Reasoning models spend part of this budget thinking before they answer.
+            max_completion_tokens=self.max_tokens,
+            **extra,
+            **kwargs,
+        )
+
+    def complete(self, system: str, user: str) -> str:
+        with self._provider_errors():
+            response = self._create(system, user)
 
         usage = getattr(response, "usage", None)
         self.last_usage = (
@@ -160,6 +171,18 @@ class LLMClient:
         if not text:
             raise LLMError("the LLM returned an empty answer")
         return text
+
+    def stream(self, system: str, user: str) -> Iterator[str]:
+        """The answer as text pieces, as the provider sends them (reasoning is not included)."""
+        with self._provider_errors():
+            for chunk in self._create(system, user, stream=True):
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                if choice.delta.content:
+                    yield choice.delta.content
+                if choice.finish_reason == "length":
+                    raise LLMError("the answer was cut off at the token limit; try again")
 
 
 # --------------------------------------------------------------------------- answer

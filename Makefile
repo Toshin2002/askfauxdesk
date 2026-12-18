@@ -44,5 +44,6 @@ eval-answers:
 	uv run --env-file .env askfauxdesk eval-answers
 
 # Placeholder: implemented in a later step
+# Models load once at startup (~10-40 s); no --reload, which would reload them on every edit.
 serve:
-	@echo "serve: not implemented yet"
+	uv run --env-file .env uvicorn askfauxdesk.api:app --host 127.0.0.1 --port 8000

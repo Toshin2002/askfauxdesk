@@ -902,6 +902,24 @@ def tune_gate(eval_set: str, results_dir: str) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- dev tokens
+
+
+def dev_token(role: str, subject: str, admin: bool, ttl: int) -> int:
+    """Print a signed JWT for the API (dev only: anyone with JWT_SECRET can mint these)."""
+    from askfauxdesk import auth
+
+    try:
+        token = auth.issue_token(
+            role, auth.secret_from_env(), subject=subject, admin=admin, ttl_seconds=ttl
+        )
+    except (auth.AuthConfigError, auth.AuthError) as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    print(token)
+    return 0
+
+
 # --------------------------------------------------------------------------- entry point
 
 
@@ -1048,7 +1066,19 @@ def main(argv: list[str] | None = None) -> int:
         "--results-dir", default=DEFAULT_RESULTS_DIR, help="where to save JSON and REPORT.md"
     )
 
+    token_cmd = commands.add_parser(
+        "dev-token", help="print a signed JWT for the API (dev only; needs JWT_SECRET)"
+    )
+    token_cmd.add_argument("--role", **ROLE_ARGUMENT)
+    token_cmd.add_argument("--sub", default="dev-user", help="user id in the token")
+    token_cmd.add_argument("--admin", action="store_true", help="allow /admin/reindex")
+    token_cmd.add_argument(
+        "--ttl", type=int, default=3600, help="seconds until it expires (default 3600)"
+    )
+
     args = parser.parse_args(argv)
+    if args.command == "dev-token":
+        return dev_token(args.role, args.sub, args.admin, args.ttl)
     if args.command == "tune-gate":
         return tune_gate(args.eval_set, args.results_dir)
     if args.command in ("eval", "eval-answers"):

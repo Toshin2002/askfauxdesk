@@ -14,7 +14,7 @@ access control, grounded generation, and evaluation.
 | Vector store | Postgres 16 + pgvector, in Docker | DB container, schema migrations, `index` command in place |
 | Embeddings | sentence-transformers, `BAAI/bge-small-en-v1.5` (384-dim) by default | in place |
 | Reranker | sentence-transformers CrossEncoder, `BAAI/bge-reranker-base`; off by default (slow on CPU: ~30 s per question on this laptop) | in place |
-| API | FastAPI | planned |
+| API | FastAPI + uvicorn; role from an HS256 JWT (PyJWT, `JWT_SECRET` in `.env`, dev issuer `dev-token`) | in place |
 | LLM | Groq (free tier), `openai/gpt-oss-120b` by default; `LLM_PROVIDER`/`LLM_MODEL`/`LLM_API_KEY` in `.env` | in place |
 
 ## Layout
@@ -22,7 +22,7 @@ access control, grounded generation, and evaluation.
 src/askfauxdesk/
   ingest.py       parse corpus files (md/html/pdf/docx/csv) + attach metadata.json
   cli.py          `askfauxdesk` command (inspect, chunks, migrate, index, search, ask, eval,
-                  eval-retrieval, eval-answers, tune-gate)
+                  eval-retrieval, eval-answers, tune-gate, dev-token)
   chunking.py     split documents into chunks
   embeddings.py   text -> vectors
   store.py        Postgres/pgvector persistence (connect, migration runner, incremental
@@ -50,7 +50,12 @@ src/askfauxdesk/
   generation.py   grounded prompt + thin LLMClient + [doc_id] citation parsing
   evaluation.py   score against the eval set (retrieval: recall@k, MRR@k; answers: LLM judge
                   for correctness + faithfulness, with an on-disk LLM reply cache)
-  api.py          FastAPI app
+  pipeline.py     the ask pipeline with models loaded once (rewrite, route, search, rerank,
+                  gate, LLM; streaming variant); used by the API
+  auth.py         signed JWTs (HS256, JWT_SECRET): issue (dev only) and verify; the role
+                  comes only from the token
+  api.py          FastAPI app: POST /ask, POST /ask/stream (SSE), POST /search, GET /health,
+                  POST /admin/reindex (admin claim); models load in the lifespan hook
 tests/            pytest tests
 scripts/          utility scripts (db_check.py: connect + enable pgvector)
 migrations/       plain SQL schema migrations (001_init.sql, ...), applied in order;
@@ -91,7 +96,8 @@ GNU make 4.4 is installed; `make <target>` and the `uv`/`docker` commands are eq
 | Retrieval eval (recall@5, MRR@5; saves `results/retrieval_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-retrieval [-k 5]` | `make eval-retrieval` |
 | Answer eval (LLM judge; cached in `results/llm_cache.json`; saves `results/answers_<timestamp>.json`) | `uv run --env-file .env askfauxdesk eval-answers [--limit N] [--no-cache]` | `make eval-answers` |
 | Tune the relevance gate (best reranker score per eval question, threshold sweep; no LLM calls, ~30 s/question; saves `results/gate_<timestamp>.json`, updates `results/REPORT.md`) | `uv run --env-file .env askfauxdesk tune-gate` | |
-| Serve | not implemented yet | `make serve` |
+| Dev token for the API (role, optional admin claim; needs JWT_SECRET) | `uv run --env-file .env askfauxdesk dev-token --role hr [--admin] [--ttl 3600]` | |
+| Serve the API on http://127.0.0.1:8000 (docs at /docs) | `uv run --env-file .env uvicorn askfauxdesk.api:app --host 127.0.0.1 --port 8000` | `make serve` |
 
 Add dependencies with `uv add <pkg>` (dev-only: `uv add --dev <pkg>`). Never use `pip install`:
 it bypasses `pyproject.toml` and `uv.lock`.
